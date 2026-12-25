@@ -59,6 +59,23 @@
     .badge { background: var(--badge); color: var(--accent); padding: .25rem .65rem; border-radius: 2rem; font-size: .8rem; font-weight: 700; }
     .card { display: grid; gap: .55rem; }
     #top-pick { margin-top: 1rem; }
+    #sportybet-booking { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+    .booking-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+    #sportybet-code {
+      max-width: 100%;
+      padding: .3rem .65rem;
+      border-radius: .5rem;
+      background: var(--badge);
+      color: var(--text);
+      font: 700 1.5rem/1.4 ui-monospace, monospace;
+      letter-spacing: .12em;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
+    #copy-code { min-width: 8.5rem; flex: 0 0 auto; }
+    #copy-code:hover { box-shadow: inset 0 0 0 2px var(--button-text); }
+    #copy-status { min-height: 1.55em; }
+    #sportybet-unavailable { padding: .65rem .75rem; background: var(--background); border-radius: .5rem; }
     #runner-ups, .metrics { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
     #runner-ups { margin-top: .75rem; }
     .metrics { margin-top: .25rem; }
@@ -107,6 +124,21 @@
             <span class="badge" id="status"></span>
           </div>
           <div id="top-pick"></div>
+          <section class="card" id="sportybet-booking" aria-labelledby="sportybet-title">
+            <h3 id="sportybet-title">SportyBet Booking Code</h3>
+            <div id="sportybet-code-controls" hidden>
+              <div class="booking-code-row">
+                <code id="sportybet-code"></code>
+                <button type="button" id="copy-code">Copy code</button>
+              </div>
+              <p id="copy-status" class="muted" aria-live="polite" aria-atomic="true"></p>
+            </div>
+            <div id="sportybet-details" hidden>
+              <h4>SportyBet booking details</h4>
+              <dl class="metrics" id="sportybet-metrics"></dl>
+            </div>
+            <p id="sportybet-unavailable" class="muted" hidden></p>
+          </section>
         </section>
         <section id="runners" aria-labelledby="runners-title" hidden>
           <h2 id="runners-title">Runner-ups</h2>
@@ -135,6 +167,11 @@
     const byId = id => document.getElementById(id);
     const form = byId("picker-form");
     const buttons = form.querySelectorAll("button");
+    const copyButton = byId("copy-code");
+    const codeElement = byId("sportybet-code");
+    const copyStatus = byId("copy-status");
+    let copyRequest = 0;
+    let copyTimer;
     const number = new Intl.NumberFormat();
     const kickoff = new Intl.DateTimeFormat(undefined, {
       weekday: "short", day: "numeric", month: "short",
@@ -179,11 +216,89 @@
       return card;
     }
 
+    function resetCopyFeedback() {
+      clearTimeout(copyTimer);
+      copyButton.textContent = "Copy code";
+      copyStatus.textContent = "";
+    }
+
+    function copyWithSelection(code) {
+      const focused = document.activeElement;
+      const field = element("textarea");
+      field.value = code;
+      field.readOnly = true;
+      Object.assign(field.style, { position: "fixed", left: "-9999px", top: "0" });
+      document.body.append(field);
+      try {
+        field.select();
+        field.setSelectionRange(0, field.value.length);
+        return document.execCommand("copy");
+      } catch {
+        return false;
+      } finally {
+        field.remove();
+        focused?.focus({ preventScroll: true });
+      }
+    }
+
+    copyButton.addEventListener("click", async () => {
+      const request = ++copyRequest;
+      clearTimeout(copyTimer);
+      const code = codeElement.textContent;
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(code);
+          copied = true;
+        }
+      } catch {
+        // Try the selection-based copy below.
+      }
+      if (request !== copyRequest) return;
+      if (!copied) copied = copyWithSelection(code);
+      copyButton.textContent = copied ? "Copied!" : "Copy failed";
+      copyStatus.textContent = copied
+        ? "Booking code copied."
+        : "Could not copy. Select the code to copy it manually.";
+      copyTimer = setTimeout(resetCopyFeedback, 2000);
+    });
+
+    function bookingUnavailableMessage(result) {
+      if (!result.top_pick) {
+        return "No qualifying pick was found, so no SportyBet booking code was generated.";
+      }
+      const reason = result.sportybet_code_reason?.trim();
+      if (reason?.includes("--no-sportybet") || reason?.startsWith("Disabled")) {
+        return "Automatic SportyBet booking is unavailable on this web server. Use the pick details above to place the bet manually on SportyBet.";
+      }
+      const summary = reason || "No SportyBet booking code is available.";
+      return `${summary}${/[.!?]$/.test(summary) ? "" : "."} You can still place the pick manually on SportyBet.`;
+    }
+
+    function displayBooking(result) {
+      const code = result.sportybet_code;
+      const booking = code && result.sportybet;
+      codeElement.textContent = code || "";
+      byId("sportybet-code-controls").hidden = !code;
+      byId("sportybet-details").hidden = !booking;
+      const unavailable = byId("sportybet-unavailable");
+      unavailable.hidden = Boolean(code);
+      unavailable.textContent = code ? "" : bookingUnavailableMessage(result);
+      if (booking) {
+        displayMetrics(byId("sportybet-metrics"), [
+          ["Selection", booking.selection],
+          ["Market", booking.market],
+          ["Decimal odds", booking.odds.toFixed(2)],
+        ]);
+      }
+    }
+
     function displayResult(result) {
       byId("status").textContent = result.status;
       byId("top-pick").replaceChildren(result.top_pick
         ? pickCard(result.top_pick)
         : element("p", "No picks met these odds. Try a different target or check again later.", "muted"));
+      displayBooking(result);
 
       const runners = result.runner_ups.slice(0, 3);
       byId("runner-ups").replaceChildren(...runners.map(pick => pickCard(pick, true)));
@@ -212,6 +327,8 @@
       byId("target").disabled = true;
       byId("error").hidden = true;
       byId("results").hidden = true;
+      copyRequest++;
+      resetCopyFeedback();
       const action = retrain ? "Retraining the model…" : "Finding your pick…";
       byId("progress").textContent = `${action} The first run trains on 30 days of ESPN data and can take 20–30 seconds or longer.`;
       try {
@@ -222,7 +339,7 @@
           byId("error").hidden = false;
         } else {
           displayResult(result);
-          byId("progress").textContent = "Results ready.";
+          byId("progress").textContent = result.top_pick ? "Results ready." : "No qualifying picks found.";
         }
       } catch {
         byId("error").textContent = "Could not load picks. Please try again.";

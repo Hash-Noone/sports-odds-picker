@@ -24,6 +24,39 @@ class AppTests(unittest.TestCase):
         self.assertIn("text/html", response.headers["content-type"])
         self.assertIn("1.10 Sports Odds ML Picker", response.text)
 
+    def test_index_serves_sportybet_booking_ui(self):
+        html = self.client.get("/").text
+        self.assertIn('id="sportybet-booking" aria-labelledby="sportybet-title"', html)
+        self.assertIn('id="sportybet-title">SportyBet Booking Code</h3>', html)
+        self.assertIn('<code id="sportybet-code"></code>', html)
+        self.assertIn('<button type="button" id="copy-code">Copy code</button>', html)
+        self.assertIn('id="copy-status" class="muted" aria-live="polite"', html)
+        self.assertIn("SportyBet booking details", html)
+        self.assertIn('["Decimal odds", booking.odds.toFixed(2)]', html)
+
+    def test_index_serves_clipboard_copy_with_feedback_and_fallback(self):
+        html = self.client.get("/").text
+        self.assertIn("navigator.clipboard.writeText(code)", html)
+        self.assertIn('element("textarea")', html)
+        self.assertIn('document.execCommand("copy")', html)
+        self.assertIn('"Copied!" : "Copy failed"', html)
+        self.assertIn("clearTimeout(copyTimer)", html)
+        self.assertIn("setTimeout(resetCopyFeedback, 2000)", html)
+
+    def test_index_serves_sportybet_unavailable_messages(self):
+        html = self.client.get("/").text
+        self.assertIn('id="sportybet-unavailable"', html)
+        self.assertIn("bookingUnavailableMessage(result)", html)
+        self.assertIn("No qualifying pick was found, so no SportyBet booking code was generated.", html)
+        self.assertIn(
+            "Automatic SportyBet booking is unavailable on this web server. "
+            "Use the pick details above to place the bet manually on SportyBet.",
+            html,
+        )
+        self.assertIn("No SportyBet booking code is available.", html)
+        self.assertIn("You can still place the pick manually on SportyBet.", html)
+        self.assertIn('result.top_pick ? "Results ready." : "No qualifying picks found."', html)
+
     def test_health(self):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)
