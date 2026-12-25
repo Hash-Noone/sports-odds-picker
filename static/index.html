@@ -236,21 +236,21 @@
     let copyTimer;
     const targetKey = "sports-picker:target";
     const resultKey = "sports-picker:last-result";
-    const leagueNames = new Map([
-      ["basketball/nba", "NBA"],
-      ["basketball/mens-college-basketball", "NCAAM"],
-      ["football/nfl", "NFL"],
-      ["football/college-football", "NCAAF"],
-      ["hockey/nhl", "NHL"],
-      ["baseball/mlb", "MLB"],
-      ["soccer/eng.1", "Premier League"],
-      ["soccer/esp.1", "La Liga"],
-      ["soccer/ita.1", "Serie A"],
-      ["soccer/ger.1", "Bundesliga"],
-      ["soccer/fra.1", "Ligue 1"],
-      ["soccer/usa.1", "MLS"],
-      ["soccer/uefa.champions", "Champions League"],
-    ]);
+    const leagueNames = {
+      "basketball/nba": "NBA",
+      "basketball/mens-college-basketball": "NCAAM",
+      "football/nfl": "NFL",
+      "football/college-football": "NCAAF",
+      "hockey/nhl": "NHL",
+      "baseball/mlb": "MLB",
+      "soccer/eng.1": "Premier League",
+      "soccer/esp.1": "La Liga",
+      "soccer/ita.1": "Serie A",
+      "soccer/ger.1": "Bundesliga",
+      "soccer/fra.1": "Ligue 1",
+      "soccer/usa.1": "MLS",
+      "soccer/uefa.champions": "Champions League",
+    };
     const number = new Intl.NumberFormat();
     const kickoff = new Intl.DateTimeFormat(undefined, {
       weekday: "short", day: "numeric", month: "short",
@@ -272,7 +272,8 @@
       const key = slug.toLowerCase();
       const [sport, league] = key.split("/");
       const sportName = sport === "football" ? "American Football" : titleCase(sport);
-      return [sportName, leagueNames.get(key) ?? titleCase(league ?? "")].filter(Boolean).join(" · ");
+      const leagueName = Object.hasOwn(leagueNames, key) ? leagueNames[key] : titleCase(league ?? "");
+      return [sportName, leagueName].filter(Boolean).join(" · ");
     }
 
     function element(tag, value, className) {
