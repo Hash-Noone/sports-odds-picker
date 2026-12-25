@@ -76,8 +76,8 @@ class PickerUITests(unittest.TestCase):
                 expect(self.retrain).to_be_enabled()
                 self.assertEqual(self.requests, [])
                 if value == "10.01":
-                    self.slider.press("End")
-                    expect(self.target).to_have_value("10.00")
+                    self.slider.press("Home")
+                    expect(self.target).to_have_value("1.06")
                 else:
                     self.target.fill("1.06")
                     expect(self.target).to_have_value("1.06")
@@ -140,7 +140,7 @@ class PickerUITests(unittest.TestCase):
     def test_response_does_not_steal_focus(self):
         self.get_pick.click()
         expect(self.get_pick).to_be_disabled()
-        help_control = self.page.get_by_text("How it works")
+        help_control = self.page.get_by_text("How it works", exact=True)
         help_control.focus()
         self.requests[-1].fulfill(json=EMPTY_RESULT)
         expect(self.get_pick).to_be_enabled()
