@@ -14,6 +14,7 @@
       --text: #152821;
       --muted: #4b6258;
       --line: #cad8d1;
+      --control-border: #76877d;
       --accent: #00674c;
       --button-text: #fff;
       --badge: #dcf4e8;
@@ -27,6 +28,7 @@
         --text: #edf8f2;
         --muted: #b4ccbf;
         --line: #385247;
+        --control-border: #788d81;
         --accent: #84e4bc;
         --button-text: #14291f;
         --badge: #234639;
@@ -48,21 +50,29 @@
     .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 3vw, 1.5rem); }
     .stack, #results { display: grid; gap: 1rem; }
     #results[aria-busy="true"] { opacity: .55; pointer-events: none; }
-    .controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
-    label { display: grid; gap: .25rem; font-weight: 650; }
+    .controls { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(0, 13rem) auto auto; align-items: start; gap: .75rem; }
+    .target-field, .slider-control { display: grid; min-width: 0; }
+    .slider-control { gap: .25rem; }
+    .target-field input, #target-hint, #target-error:not(:empty) { margin-top: .25rem; }
+    label { font-weight: 650; }
     input, button { font: inherit; min-height: 2.75rem; padding: .5rem .85rem; border: 1px solid var(--line); border-radius: .55rem; }
-    input { width: 8rem; color: var(--text); background: var(--surface); }
-    .slider-control { flex: 1 1 12rem; }
+    input { width: 8rem; max-width: 100%; color: var(--text); background: var(--surface); }
+    #target { border-color: var(--control-border); }
+    #target[aria-invalid="true"] { border-color: var(--error); }
     #target-slider { width: 100%; padding: 0; accent-color: var(--accent); }
     #target-slider:enabled { cursor: pointer; }
+    .controls > button { margin-top: calc(1lh + .25rem); }
     button { cursor: pointer; font-weight: 650; background: var(--accent); color: var(--button-text); border-color: var(--accent); }
-    button.secondary { background: var(--surface); color: var(--accent); border-color: var(--line); }
+    button.secondary { background: var(--surface); color: var(--accent); border-color: var(--control-border); }
     .controls :disabled { cursor: wait; opacity: .6; }
     .controls input:disabled { background: var(--background); }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     #notice { min-height: 1.6em; }
-    #error { color: var(--error); }
+    #error, #target-error { color: var(--error); }
+    #target-hint, #target-error, #result-target, #stale-notice { font-size: .875rem; }
     .section-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+    #result-target { margin-top: .25rem; }
+    #stale-notice { margin-top: .25rem; border-inline-start: .2rem solid var(--control-border); padding-inline-start: .6rem; }
     .badge { background: var(--badge); color: var(--accent); padding: .25rem .65rem; border-radius: 2rem; font-size: .8rem; font-weight: 700; }
     .card { display: grid; gap: .55rem; }
     #top-pick { margin-top: 1rem; }
@@ -93,9 +103,9 @@
     dt { font-size: .85rem; }
     dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
     .selection { font-weight: 750; color: var(--accent); }
-    summary { cursor: pointer; font-weight: 750; }
+    summary { cursor: pointer; font-weight: 750; min-height: 44px; align-content: center; padding-block: .25rem; }
     .hint { color: var(--muted); font-size: .85rem; font-weight: 400; }
-    .controls .hint { flex-basis: 100%; }
+    .controls > .hint { grid-column: 1 / -1; }
     details h3 { margin-top: 1.25rem; }
     details dl { margin-top: .5rem; }
     details dt { color: var(--text); font-weight: 750; font-size: 1rem; margin-top: .6rem; }
@@ -103,10 +113,11 @@
     ol { margin-bottom: 0; padding-left: 1.4rem; }
     li + li { margin-top: .5rem; }
     footer { color: var(--muted); font-size: .85rem; }
-    @media (max-width: 32rem) {
-      .controls label { flex-basis: 100%; }
+    @media (max-width: 48rem) {
+      .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .target-field, .slider-control { grid-column: 1 / -1; }
       input { width: 100%; }
-      button { flex: 1 1 auto; }
+      .controls > button { margin-top: 0; }
     }
   </style>
 </head>
@@ -119,13 +130,16 @@
     </header>
 
     <div class="stack">
-      <form class="panel controls" id="picker-form">
+      <form class="panel controls" id="picker-form" novalidate>
         <label class="slider-control" for="target-slider">Target Odds Slider
           <input id="target-slider" type="range" value="1.10" min="1.06" max="10.00" step="0.01">
         </label>
-        <label for="target">Target Odds
-          <input id="target" name="target_odds" type="number" value="1.10" min="1.06" max="10.00" step="0.01" required>
-        </label>
+        <div class="target-field">
+          <label for="target">Target Odds</label>
+          <input id="target" name="target_odds" type="number" inputmode="decimal" value="1.10" min="1.06" max="10.00" step="0.01" required aria-describedby="target-hint">
+          <p id="target-hint" class="muted">From 1.06 to 10.00, in steps of 0.01.</p>
+          <p id="target-error" aria-live="polite"></p>
+        </div>
         <button type="submit" name="retrain" value="false">Get Top Pick</button>
         <button type="submit" name="retrain" value="true" class="secondary">Retrain Model</button>
         <p class="hint">Target odds are decimal odds: at 1.10, a winning bet of 100 pays back 110 (10 profit). Retrain Model re-learns from the latest results first. It is slower and rarely needed, because the model retrains itself once it is a day old.</p>
@@ -139,10 +153,11 @@
       <div id="results" hidden>
         <section class="panel" aria-labelledby="top-title">
           <div class="section-heading">
-            <h2 id="top-title">Top Pick</h2>
+            <h2 id="top-title" tabindex="-1" aria-describedby="result-target">Top Pick</h2>
             <span class="badge" id="status"></span>
           </div>
           <p id="result-target" class="muted"></p>
+          <p id="stale-notice" class="muted" hidden></p>
           <div id="top-pick"></div>
           <section class="card" id="sportybet-booking" aria-labelledby="sportybet-title">
             <h3 id="sportybet-title">SportyBet Booking Code</h3>
@@ -162,7 +177,7 @@
           </section>
         </section>
         <section id="runners" aria-labelledby="runners-title" hidden>
-          <h2 id="runners-title">Runner-ups (next best picks)</h2>
+          <h2 id="runners-title">Runners-up (next best picks)</h2>
           <div id="runner-ups"></div>
         </section>
         <section class="panel card" id="model" aria-labelledby="model-title" hidden>
@@ -226,6 +241,7 @@
     const results = byId("results");
     const progress = byId("progress");
     const error = byId("error");
+    const staleNotice = byId("stale-notice");
     let displayedTarget;
     let resultStatus;
     let loading = false;
@@ -321,6 +337,7 @@
       const chance = `${(100 * pick.p_model).toFixed(1)}%`;
       const odds = (quoted ? pick.odds : pick.fair_odds).toFixed(2);
       const ev = pick.ev == null ? null : `${pick.ev > 0 ? "+" : ""}${(100 * pick.ev).toFixed(1)}%`;
+      const zone = rank ? "WAT" : "WAT (West Africa Time)";
       displayMetrics(metrics, [
         quoted
           ? ["Bookmaker odds", odds, `Offered by ${pick.bookmaker}. A winning bet of 100 pays back about ${(100 * pick.odds).toFixed(0)}.`]
@@ -333,7 +350,7 @@
       card.append(
         heading,
         element("h3", `${pick.away} at ${pick.home}`),
-        element("p", `Starts ${kickoff.format(new Date(pick.kickoff_wat))} WAT · ${pick.home} play at home`, "muted"),
+        element("p", `Starts ${kickoff.format(new Date(pick.kickoff_wat))} ${zone} · ${pick.home} play at home`, "muted"),
         element("p", `Bet: ${pick.pick}`, "selection"),
         element("p", winCondition(pick)),
         metrics,
@@ -433,10 +450,11 @@
 
       const model = result.model;
       if (model) {
+        const zone = result.top_pick ? "WAT" : "WAT (West Africa Time)";
         byId("model-name").textContent = `Method: ${model.model}. In plain words: a formula turns facts about a bet into a chance from 0% to 100%, then a second step corrects that chance using newer games.`;
         byId("model-stale").hidden = !model.stale;
         displayMetrics(byId("model-metrics"), [
-          ["Last trained", `${trainedAt.format(new Date(model.trained_at))} WAT`, "When the model last learned from results."],
+          ["Last trained", `${trainedAt.format(new Date(model.trained_at))} ${zone}`, "When the model last learned from results."],
           ["Training examples", number.format(model.training_rows), "From the oldest games, used to learn patterns."],
           ["Calibration examples", number.format(model.calibration_rows), "From newer games, used to correct the percentages."],
           ["Test examples", number.format(model.test_rows), "From the newest games, never learned from, only checked."],
@@ -452,31 +470,66 @@
     }
 
     function updateProgress() {
+      const stale = displayedTarget !== undefined &&
+        (!target.validity.valid || target.valueAsNumber !== displayedTarget);
+      staleNotice.hidden = !stale;
+      const notice = stale ? `Showing results for ${displayedTarget.toFixed(2)} — submit to update.` : "";
+      if (staleNotice.textContent !== notice) staleNotice.textContent = notice;
+      let message;
       if (displayedTarget === undefined) {
-        progress.textContent = "";
-      } else if (!target.validity.valid || target.valueAsNumber !== displayedTarget) {
-        progress.textContent = "Showing previous results. Enter valid odds and select Get Top Pick to update.";
+        message = "";
+      } else if (stale) {
+        message = "Showing previous results. Enter valid odds and select Get Top Pick to update.";
       } else {
-        progress.textContent = error.hidden ? resultStatus : "Showing previous results.";
+        message = error.hidden ? resultStatus : "Showing previous results.";
       }
+      if (progress.textContent !== message) progress.textContent = message;
+    }
+
+    function targetError() {
+      const { badInput, valueMissing, rangeUnderflow, rangeOverflow, stepMismatch } = target.validity;
+      if (badInput) return "Enter a number for target odds.";
+      if (valueMissing) return "Enter your target odds.";
+      if (rangeUnderflow) return "Target odds must be at least 1.06.";
+      if (rangeOverflow) return "Target odds must be at most 10.00.";
+      if (stepMismatch) return "Use increments of 0.01, such as 1.10.";
+      return "";
+    }
+
+    function showTargetError(message) {
+      byId("target-error").textContent = message;
+      if (message) {
+        target.setAttribute("aria-invalid", "true");
+        target.setAttribute("aria-describedby", "target-hint target-error");
+      } else {
+        target.removeAttribute("aria-invalid");
+        target.setAttribute("aria-describedby", "target-hint");
+      }
+    }
+
+    function clearValidTargetError() {
+      if (target.validity.valid && target.hasAttribute("aria-invalid")) showTargetError("");
     }
 
     target.addEventListener("input", () => {
       if (target.validity.valid) slider.value = target.value;
       saveLocally(targetKey, target.value);
+      clearValidTargetError();
       updateProgress();
     });
 
     slider.addEventListener("input", () => {
       target.value = slider.valueAsNumber.toFixed(2);
       saveLocally(targetKey, target.value);
+      clearValidTargetError();
       updateProgress();
     });
 
-    function historyItem(pick) {
+    function historyItem(pick, index) {
       const item = element("li");
       const heading = element("div", undefined, "section-heading");
-      const time = element("time", `${pickedAt.format(new Date(pick.picked_at))} WAT`, "muted");
+      const zone = index === 0 ? "WAT (West Africa Time)" : "WAT";
+      const time = element("time", `${pickedAt.format(new Date(pick.picked_at))} ${zone}`, "muted");
       time.dateTime = pick.picked_at;
       heading.append(element("p", leagueLabel(pick.league), "league"), time);
       item.append(heading, element("p", `${pick.away} at ${pick.home}`),
@@ -526,8 +579,15 @@
       }
     }
 
-    async function loadPick(retrain = false) {
-      if (loading || !form.reportValidity()) return;
+    async function loadPick(initiator = null) {
+      if (loading) return;
+      const message = targetError();
+      if (message) {
+        showTargetError(message);
+        if (initiator) target.focus();
+        return;
+      }
+      const retrain = initiator?.value === "true";
       const requestedTarget = target.valueAsNumber;
       const params = new URLSearchParams({ target_odds: requestedTarget.toFixed(2), retrain });
       saveLocally(targetKey, target.value);
@@ -561,12 +621,15 @@
         copyButton.disabled = false;
         results.removeAttribute("aria-busy");
         updateProgress();
+        if (initiator && (document.activeElement === document.body || !document.activeElement)) {
+          (retrain || !error.hidden ? initiator : byId("top-title")).focus();
+        }
       }
     }
 
     form.addEventListener("submit", event => {
       event.preventDefault();
-      loadPick(event.submitter?.value === "true");
+      loadPick(event.submitter ?? form.querySelector("button[type=submit]"));
     });
 
     restoreLocally();
