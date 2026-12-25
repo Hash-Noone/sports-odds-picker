@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import picker
 
 
-app = FastAPI(title="1.10 Sports Odds ML Picker")
+app = FastAPI(title="Sports Odds ML Picker")
 INDEX = Path(__file__).resolve().parent / "static" / "index.html"
 
 
@@ -38,9 +38,9 @@ def run_picker(target_odds, retrain):
 @app.get("/api/pick")
 async def pick(target_odds: float = 1.10, retrain: bool = False):
     headers = {"Cache-Control": "no-store"}
-    if not math.isfinite(target_odds) or target_odds <= 1.05:
+    if not math.isfinite(target_odds) or not 1.06 <= target_odds <= 10.00:
         return JSONResponse(
-            {"error": "Target odds must be finite and greater than 1.05."},
+            {"error": "Target odds must be between 1.06 and 10.00."},
             status_code=400, headers=headers,
         )
     try:

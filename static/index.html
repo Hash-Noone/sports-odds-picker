@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>1.10 Sports Odds ML Picker</title>
+  <title>Sports Odds ML Picker</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2300674c'/%3E%3Cpath d='M7 24h18M10 20v-4m6 4v-8m6 8V8' stroke='white' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" type="image/svg+xml">
   <style>
     :root {
       color-scheme: light dark;
@@ -49,12 +50,17 @@
     label { display: grid; gap: .25rem; font-weight: 650; }
     input, button { font: inherit; min-height: 2.75rem; padding: .5rem .85rem; border: 1px solid var(--line); border-radius: .55rem; }
     input { width: 8rem; color: var(--text); background: var(--surface); }
+    .slider-control { flex: 1 1 12rem; }
+    #target-slider { width: 100%; padding: 0; accent-color: var(--accent); }
+    #target-slider:enabled { cursor: pointer; }
     button { cursor: pointer; font-weight: 650; background: var(--accent); color: var(--button-text); border-color: var(--accent); }
     button.secondary { background: var(--surface); color: var(--accent); border-color: var(--line); }
-    button:disabled { cursor: wait; opacity: .65; }
+    .controls :disabled { cursor: wait; opacity: .6; }
+    .controls input:disabled { background: var(--background); }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     #notice { min-height: 1.6em; }
     #error { color: var(--error); }
+    #results[aria-busy="true"] { opacity: .7; }
     .section-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
     .badge { background: var(--badge); color: var(--accent); padding: .25rem .65rem; border-radius: 2rem; font-size: .8rem; font-weight: 700; }
     .card { display: grid; gap: .55rem; }
@@ -105,14 +111,17 @@
   <main>
     <header>
       <p class="eyebrow">Sports analytics</p>
-      <h1>1.10 Sports Odds ML Picker</h1>
+      <h1>Sports Odds ML Picker</h1>
       <p class="subtitle">Find upcoming sports bets priced near the odds you choose, and see how likely a machine learning (ML) model thinks each one is to win. New here? Open “How it works” below.</p>
     </header>
 
     <div class="stack">
       <form class="panel controls" id="picker-form">
+        <label class="slider-control" for="target-slider">Target Odds Slider
+          <input id="target-slider" type="range" value="1.10" min="1.06" max="10.00" step="0.01">
+        </label>
         <label for="target">Target Odds
-          <input id="target" name="target_odds" type="number" value="1.10" min="1.06" step="0.01" required>
+          <input id="target" name="target_odds" type="number" value="1.10" min="1.06" max="10.00" step="0.01" required>
         </label>
         <button type="submit" name="retrain" value="false">Get Top Pick</button>
         <button type="submit" name="retrain" value="true" class="secondary">Retrain Model</button>
@@ -120,7 +129,7 @@
       </form>
 
       <div id="notice">
-        <p id="progress" class="muted" role="status">Enter your target odds to get started.</p>
+        <p id="progress" class="muted" role="status"></p>
         <p id="error" role="alert" hidden></p>
       </div>
 
@@ -130,6 +139,7 @@
             <h2 id="top-title">Top Pick</h2>
             <span class="badge" id="status"></span>
           </div>
+          <p id="result-target" class="muted"></p>
           <div id="top-pick"></div>
           <section class="card" id="sportybet-booking" aria-labelledby="sportybet-title">
             <h3 id="sportybet-title">SportyBet Booking Code</h3>
@@ -201,7 +211,15 @@
   <script>
     const byId = id => document.getElementById(id);
     const form = byId("picker-form");
-    const buttons = form.querySelectorAll("button");
+    const controls = form.querySelectorAll("input, button");
+    const target = byId("target");
+    const slider = byId("target-slider");
+    const results = byId("results");
+    const progress = byId("progress");
+    const error = byId("error");
+    let displayedTarget;
+    let resultStatus;
+    let loading = false;
     const copyButton = byId("copy-code");
     const codeElement = byId("sportybet-code");
     const copyStatus = byId("copy-status");
@@ -366,7 +384,7 @@
       }
     }
 
-    function displayResult(result) {
+    function displayResult(result, requestedTarget) {
       byId("status").textContent = !result.top_pick || result.sportybet_code ? result.status
         : result.top_pick.odds == null ? "Estimate only (no bookmaker price)" : "Real bookmaker price";
       byId("top-pick").replaceChildren(result.top_pick
@@ -392,41 +410,77 @@
         ]);
       }
       byId("model").hidden = !model;
-      byId("results").hidden = false;
+      displayedTarget = requestedTarget;
+      resultStatus = result.top_pick ? "Results ready." : "No qualifying picks found.";
+      byId("result-target").textContent = `Target odds: ${displayedTarget.toFixed(2)}`;
+      results.hidden = false;
     }
 
-    form.addEventListener("submit", async event => {
-      event.preventDefault();
-      const retrain = event.submitter?.value === "true";
-      const params = new URLSearchParams({ target_odds: byId("target").value, retrain });
-      for (const button of buttons) button.disabled = true;
-      byId("target").disabled = true;
-      byId("error").hidden = true;
-      byId("results").hidden = true;
+    function updateProgress() {
+      if (displayedTarget === undefined) {
+        progress.textContent = "";
+      } else if (!target.validity.valid || target.valueAsNumber !== displayedTarget) {
+        progress.textContent = "Showing previous results. Enter valid odds and select Get Top Pick to update.";
+      } else {
+        progress.textContent = error.hidden ? resultStatus : "Showing previous results.";
+      }
+    }
+
+    target.addEventListener("input", () => {
+      if (target.validity.valid) slider.value = target.value;
+      updateProgress();
+    });
+
+    slider.addEventListener("input", () => {
+      target.value = slider.valueAsNumber.toFixed(2);
+      updateProgress();
+    });
+
+    async function loadPick(retrain = false, initial = false) {
+      if (loading || !form.reportValidity()) return;
+      const requestedTarget = target.valueAsNumber;
+      const params = new URLSearchParams({ target_odds: requestedTarget.toFixed(2), retrain });
+      loading = true;
+      for (const control of controls) control.disabled = true;
+      error.hidden = true;
+      results.setAttribute("aria-busy", "true");
+      copyButton.disabled = true;
       copyRequest++;
       resetCopyFeedback();
-      byId("progress").textContent = retrain
-        ? "Retraining the model on the last 30 days of results… This can take 30 seconds or longer."
-        : "Finding your pick… Usually a few seconds, but longer if the model needs retraining.";
+      if (retrain) {
+        progress.textContent = "Retraining the model on the last 30 days of results… This can take 30 seconds or longer.";
+      } else if (initial) {
+        progress.textContent = "Finding your pick… Usually a few seconds, but longer if the model needs retraining.";
+      } else {
+        progress.textContent = displayedTarget === undefined ? "Finding your pick…" : "Updating your pick…";
+      }
       try {
         const response = await fetch(`/api/pick?${params}`);
         const result = await response.json();
         if (!response.ok) {
-          byId("error").textContent = result.error || "The picker is unavailable. Please try again.";
-          byId("error").hidden = false;
+          error.textContent = result.error || "The picker is unavailable. Please try again.";
+          error.hidden = false;
         } else {
-          displayResult(result);
-          byId("progress").textContent = result.top_pick ? "Results ready." : "No qualifying picks found.";
+          displayResult(result, requestedTarget);
         }
       } catch {
-        byId("error").textContent = "Could not load picks. Please try again.";
-        byId("error").hidden = false;
+        error.textContent = "Could not load picks. Please try again.";
+        error.hidden = false;
       } finally {
-        if (!byId("error").hidden) byId("progress").textContent = "";
-        byId("target").disabled = false;
-        for (const button of buttons) button.disabled = false;
+        loading = false;
+        for (const control of controls) control.disabled = false;
+        copyButton.disabled = false;
+        results.removeAttribute("aria-busy");
+        updateProgress();
       }
+    }
+
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      loadPick(event.submitter?.value === "true");
     });
+
+    loadPick(false, true);
   </script>
 </body>
 </html>

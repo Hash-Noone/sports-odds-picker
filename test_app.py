@@ -23,7 +23,8 @@ class AppTests(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/html", response.headers["content-type"])
-        self.assertIn("1.10 Sports Odds ML Picker", response.text)
+        self.assertIn("<h1>Sports Odds ML Picker</h1>", response.text)
+        self.assertIn('<link rel="icon" href="data:image/svg+xml,', response.text)
         for league in LEAGUES:
             with self.subTest(league=league):
                 self.assertIn(f'"{league}":', response.text)
@@ -95,12 +96,20 @@ class AppTests(unittest.TestCase):
 
     def test_pick_rejects_invalid_target_odds(self):
         with patch("picker.run") as run:
-            for odds in ("1.05", "1", "NaN", "inf", "-inf"):
+            for odds in ("1.05", "1.059", "1", "NaN", "inf", "-inf", "10.01", "99999"):
                 with self.subTest(odds=odds):
                     response = self.client.get("/api/pick", params={"target_odds": odds})
                     self.assertEqual(response.status_code, 400)
-                    self.assertIn("greater than 1.05", response.json()["error"])
+                    self.assertEqual(response.json(), {"error": "Target odds must be between 1.06 and 10.00."})
         run.assert_not_called()
+
+    def test_pick_accepts_target_odds_boundaries(self):
+        with patch("picker.run", return_value={"status": "No qualifying pick"}) as run:
+            for odds in (1.06, 10.00):
+                with self.subTest(odds=odds):
+                    response = self.client.get("/api/pick", params={"target_odds": odds})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(run.call_args.args[0].target_odds, odds)
 
     def test_pick_uses_build_state_by_default(self):
         app_file = self.state.parent / "app.py"
