@@ -1,0 +1,72 @@
+import errno
+import fcntl
+import unittest
+from datetime import timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import app
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.state = Path(self.enterContext(TemporaryDirectory())) / "picker"
+        self.enterContext(patch.dict("os.environ", {"SPORTS_PICKER_STATE_DIR": str(self.state)}))
+        self.client = self.enterContext(TestClient(app))
+
+    def test_index(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response.headers["content-type"])
+        self.assertIn("1.10 Sports Odds ML Picker", response.text)
+
+    def test_health(self):
+        response = self.client.get("/api/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_pick_passes_arguments_and_holds_lock(self):
+        result = {"status": "Quoted pick", "top_pick": {"odds": 1.12}, "runner_ups": [], "model": {}}
+
+        def run(args, state, now):
+            self.assertEqual(vars(args), {"target_odds": 1.12, "retrain": True, "no_sportybet": True})
+            self.assertEqual(state, self.state)
+            self.assertIs(now.tzinfo, timezone.utc)
+            with (state / ".picker.lock").open("a") as lock, self.assertRaises(OSError) as error:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn(error.exception.errno, (errno.EACCES, errno.EAGAIN))
+            return result
+
+        with patch("picker.run", side_effect=run) as mock_run:
+            response = self.client.get("/api/pick", params={"target_odds": "1.12", "retrain": "true"})
+        mock_run.assert_called_once()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), result)
+
+    def test_pick_with_defaults_and_no_qualifying_pick(self):
+        result = {"status": "No qualifying pick", "top_pick": None, "runner_ups": [], "model": {}}
+        with patch("picker.run", return_value=result) as run:
+            response = self.client.get("/api/pick")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), result)
+        self.assertEqual(vars(run.call_args.args[0]),
+                         {"target_odds": 1.10, "retrain": False, "no_sportybet": True})
+
+    def test_pick_rejects_invalid_target_odds(self):
+        with patch("picker.run") as run:
+            for odds in ("1.05", "1", "NaN", "inf", "-inf"):
+                with self.subTest(odds=odds):
+                    response = self.client.get("/api/pick", params={"target_odds": odds})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("greater than 1.05", response.json()["error"])
+        run.assert_not_called()
+
+    def test_pick_reports_picker_errors(self):
+        for error in (OSError("State unavailable"), ValueError("No ESPN scoreboard request succeeded")):
+            with self.subTest(error=error), patch("picker.run", side_effect=error):
+                response = self.client.get("/api/pick")
+                self.assertEqual(response.status_code, 503)
+                self.assertEqual(response.json(), {"error": str(error)})

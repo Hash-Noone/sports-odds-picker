@@ -1,0 +1,49 @@
+import asyncio
+import fcntl
+import math
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse, JSONResponse
+
+import picker
+
+
+app = FastAPI(title="1.10 Sports Odds ML Picker")
+INDEX = Path(__file__).resolve().parent / "static" / "index.html"
+
+
+@app.get("/", response_class=FileResponse)
+async def index():
+    return FileResponse(INDEX, media_type="text/html")
+
+
+@app.get("/api/health")
+async def health():
+    return {"status": "ok"}
+
+
+def run_picker(target_odds, retrain):
+    state = Path(os.getenv("SPORTS_PICKER_STATE_DIR") or "/tmp/sports_picker_state")
+    state.mkdir(parents=True, exist_ok=True)
+    args = SimpleNamespace(target_odds=target_odds, retrain=retrain, no_sportybet=True)
+    with (state / ".picker.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return picker.run(args, state, datetime.now(timezone.utc))
+
+
+@app.get("/api/pick")
+async def pick(target_odds: float = 1.10, retrain: bool = False):
+    headers = {"Cache-Control": "no-store"}
+    if not math.isfinite(target_odds) or target_odds <= 1.05:
+        return JSONResponse(
+            {"error": "Target odds must be finite and greater than 1.05."},
+            status_code=400, headers=headers,
+        )
+    try:
+        return JSONResponse(await asyncio.to_thread(run_picker, target_odds, retrain), headers=headers)
+    except (OSError, ValueError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=503, headers=headers)

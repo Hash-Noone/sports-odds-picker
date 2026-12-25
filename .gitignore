@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+training_data.json
+model.pkl
+model_meta.json
+pick_history.json
+.picker.lock

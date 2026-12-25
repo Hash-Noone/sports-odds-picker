@@ -1,0 +1,252 @@
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+import feeds
+import picker
+import sportybet
+
+
+NOW = datetime(2026, 12, 25, 10, tzinfo=timezone.utc)
+LEAGUE = "basketball/nba"
+
+
+def offer(kind="moneyline", home=1.11, away=7.0, *, line=None):
+    return {"market": kind, "book": "Test Book", "source": "ESPN",
+            "prices": {"home": home, "away": away},
+            "lines": {"home": line, "away": -line} if line is not None else {}}
+
+
+def game(i, start=NOW, *, scores=None, markets=None):
+    return {"id": str(i), "league": LEAGUE, "start": start.isoformat(),
+            "state": "post" if scores is not None else "pre", "home": "Home Team", "away": "Away Team",
+            "home_id": "1", "away_id": "2", "scores": scores,
+            "markets": markets if markets is not None else [offer(), offer("spread", 1.9, 1.9, line=-7.5)]}
+
+
+class FeedTests(unittest.TestCase):
+    def test_implied_and_devig(self):
+        self.assertAlmostEqual(feeds.american_decimal("-1000"), 1.10)
+        self.assertEqual(feeds.american_decimal("+150"), 2.5)
+        self.assertEqual(feeds.american_decimal("EVEN"), 2.0)
+        for invalid in (None, "N/A", "NaN", "+25"):
+            self.assertIsNone(feeds.american_decimal(invalid))
+        fair = feeds.devig({"home": 1.10, "away": 7, "draw": 10})
+        self.assertAlmostEqual(sum(fair.values()), 1)
+        self.assertLess(fair["home"], 1 / 1.10)
+
+    def test_espn_closing_markets_and_missing_draw(self):
+        raw = {
+            "moneyline": {"home": {"close": {"odds": "-1000"}, "open": {"odds": "-800"}},
+                          "away": {"close": {"odds": "+600"}}},
+            "pointSpread": {"home": {"close": {"line": "+5.5", "odds": "-120"}},
+                            "away": {"close": {"line": "-5.5", "odds": "+100"}}},
+            "total": {"over": {"close": {"line": "o220.5", "odds": "-110"}},
+                      "under": {"close": {"line": "u220.5", "odds": "-110"}}},
+        }
+        ml, spread, total = feeds.espn_markets([None, raw], LEAGUE)
+        self.assertAlmostEqual(ml["prices"]["home"], 1.1)
+        self.assertEqual(spread["lines"], {"home": 5.5, "away": -5.5})
+        self.assertEqual(total["lines"], {"over": 220.5, "under": 220.5})
+        self.assertNotIn("moneyline", [o["market"] for o in feeds.espn_markets([raw], "soccer/eng.1")])
+
+    def test_odds_api_live_needs_recent_price_after_kickoff(self):
+        raw = {"home_team": "Home Team", "away_team": "Away Team", "bookmakers": [{
+            "title": "Book",
+            "markets": [{"key": "h2h", "last_update": (NOW - timedelta(minutes=2)).isoformat(),
+                         "outcomes": [{"name": "Home Team", "price": 1.1},
+                                      {"name": "Away Team", "price": 7.0}]}],
+        }]}
+        self.assertEqual(len(list(feeds.odds_api_markets(
+            raw, LEAGUE, live_since=NOW - timedelta(hours=1), now=NOW))), 1)
+        self.assertEqual(list(feeds.odds_api_markets(
+            raw, LEAGUE, live_since=NOW - timedelta(minutes=1), now=NOW)), [])
+
+    def test_sportybet_block_reason(self):
+        page = Mock()
+        page.evaluate.return_value = {"status": 403, "body": None}
+        with self.assertRaisesRegex(sportybet.SportyBetUnavailable, "HTTP 403"):
+            sportybet.browser_request(page, "factsCenter/event", {"eventId": "sr:match:1"})
+
+
+class SportyBetTests(unittest.TestCase):
+    def setUp(self):
+        self.pick = {"league": LEAGUE, "home": "Home Team", "away": "Away Team",
+                     "kickoff_wat": NOW.isoformat(), "market": "alternate spread"}
+        self.selection = {"eventId": "sr:match:1", "marketId": "223",
+                          "specifier": "hcp=-9.5", "outcomeId": "2"}
+        self.event = {"eventId": "sr:match:1", "estimateStartTime": NOW.timestamp() * 1000,
+                      "homeTeamName": "Home Team", "awayTeamName": "Away Team",
+                      "markets": [{"id": "223", "specifier": "hcp=-9.5", "status": 0,
+                                   "name": "Handicap (incl. overtime)", "desc": "Handicap (incl. overtime) -9.5",
+                                   "outcomes": [{"id": "1", "odds": "7.15", "desc": "Home (-9.5)", "isActive": 1},
+                                                {"id": "2", "odds": "1.14", "desc": "Away (+9.5)", "isActive": 1},
+                                                {"id": "3", "odds": "1.10", "desc": "Inactive", "isActive": 0}]}]}
+
+    def ticket(self):
+        return {"shareCode": "ABC123", "userId": "", "unavailableOutcomes": [], "outcomes": [self.event],
+                "ticket": {"selections": [self.selection]}}
+
+    def test_match_requires_both_teams_in_order_and_close_kickoff(self):
+        self.assertTrue(sportybet.event_matches(self.event, self.pick))
+        self.assertFalse(sportybet.event_matches(self.event, {**self.pick, "home": "Away Team", "away": "Home Team"}))
+        self.assertFalse(sportybet.event_matches(self.event, {
+            **self.pick, "kickoff_wat": (NOW + timedelta(hours=1)).isoformat(),
+        }))
+
+    def test_quotes_skip_specials_unavailable_odds_and_closed_outcomes(self):
+        self.event["markets"].append({
+            "id": "999", "name": "Any team to lead by 12", "status": 0,
+            "outcomes": [{"id": "100", "odds": "1.10", "desc": "Yes", "isActive": 1}],
+        })
+        self.assertEqual(sportybet.quotes(self.event, self.pick, 1.10), [self.selection])
+        self.assertIsNone(sportybet.odds_in_band(float("nan"), 1.10))
+
+    def test_confirm_booking_validates_guest_ticket_and_exact_quoted_market(self):
+        booking = sportybet.confirmed_booking(self.ticket(), self.selection, 1.10)
+        self.assertEqual(booking["code"], "ABC123")
+        self.assertEqual(booking["selection"], "Away Team (+9.5)")
+        self.assertEqual(booking["odds"], 1.14)
+        self.assertIsNone(sportybet.confirmed_booking({**self.ticket(), "userId": "not-guest"}, self.selection, 1.10))
+        self.assertIsNone(sportybet.confirmed_booking(self.ticket(), {**self.selection, "outcomeId": "different"}, 1.10))
+        self.event["markets"][0]["outcomes"][1]["odds"] = "1.50"
+        self.assertIsNone(sportybet.confirmed_booking(self.ticket(), self.selection, 1.10))
+
+    def test_book_candidate_skips_unmatched_candidate_and_uses_only_share_route(self):
+        unmatched = {**self.pick, "away": "Not the same team"}
+        board = {"totalNum": 1, "tournaments": [{"events": [self.event]}]}
+        with patch("sportybet.browser_request", side_effect=[board, self.event, self.ticket()]) as request:
+            booking = sportybet.book_candidate(Mock(), [(0, "basketball", unmatched),
+                                                         (1, "basketball", self.pick)], 1.10)
+        self.assertEqual(booking["candidate_index"], 1)
+        self.assertEqual([call.args[1] for call in request.call_args_list],
+                         ["factsCenter/pcUpcomingEvents", "factsCenter/event", "orders/share"])
+        self.assertEqual(request.call_args.kwargs["selection"], self.selection)
+
+    def test_no_match_and_chrome_failure_do_not_raise(self):
+        self.assertEqual(sportybet.book_sportybet([], 1.10), (None, "No qualifying picker match to look up"))
+        with patch("sportybet.guest_page", side_effect=OSError("Chrome unavailable")):
+            self.assertEqual(sportybet.book_sportybet([self.pick], 1.10), (None, "SportyBet browser booking unavailable"))
+        with patch("sportybet.guest_page"), patch("sportybet.book_candidate", return_value=None):
+            self.assertEqual(sportybet.book_sportybet([self.pick], 1.10),
+                             (None, "No matching SportyBet quote in range could be booked"))
+
+
+class ModelTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.past = [
+            game(i * 8 + j, NOW - timedelta(days=24 - i, hours=1),
+                 scores=[100 + (j * 9 if j else -10), 100])
+            for i in range(24) for j in range(8)
+        ]
+        cls.model = picker.fit_model(cls.past, NOW)
+
+    def test_feature_form_excludes_same_game_and_future_results(self):
+        earlier = game(1, NOW - timedelta(days=1), scores=[110, 100])
+        current = game(2, NOW, scores=[0, 100])
+        later = game(3, NOW + timedelta(days=1), scores=[0, 100])
+        results = picker.build_form([later, earlier, current])
+        home = next(picker.options(current, results, False))["features"]
+        self.assertEqual(home["home_away"], 1)
+        self.assertAlmostEqual(home["strength"], .2)
+        self.assertGreater(home["differential"], 0)
+        self.assertGreater(home["implied_logit"], 0)
+
+    def test_soccer_double_chance_uses_draw_and_true_outcome(self):
+        fixture = {**game(7, scores=[2, 2]), "league": "soccer/eng.1",
+                   "markets": [{**offer(), "prices": {"home": 1.5, "away": 7, "draw": 3}}]}
+        selections = list(picker.options(fixture, {}, True))
+        dc = next(s for s in selections if s["market"] == "double chance" and s["side"] == "home")
+        self.assertIsNone(dc["odds"])
+        self.assertGreater(dc["market_probability"], selections[0]["market_probability"])
+        self.assertEqual(picker.settled_win(fixture, dc), 1)
+
+    def test_model_ranking_deduplicates_and_breaks_history_ties(self):
+        self.assertGreater(self.model["metadata"]["test_rows"], 0)
+        self.assertLess(self.model["metadata"]["heldout_brier"], 1)
+        games = [game(500 + i, NOW + timedelta(minutes=20 + i),
+                      markets=[offer(), {**offer(), "book": "Second Book"}]) for i in range(2)]
+        first = picker.rank(games, self.past, self.model, [], NOW, 1.10)
+        self.assertEqual(len(first), 2)
+        self.assertGreater(first[0]["p_model"], 0)
+        self.assertLess(first[0]["p_model"], 1)
+        self.assertAlmostEqual(first[0]["ev"], first[0]["odds"] * first[0]["p_model"] - 1)
+        history = [{"key": first[0]["key"], "picked_at": NOW.isoformat()}]
+        second = picker.rank(games, self.past, self.model, history, NOW, 1.10)
+        self.assertEqual(second[0]["key"], first[1]["key"])
+        self.assertTrue(second[1]["repeated"])
+
+    def test_derived_only_has_no_quote_or_ev(self):
+        fixture = game(1000, markets=[offer("spread", 1.9, 1.9, line=-7.5)])
+        picks = picker.rank([fixture], self.past, self.model, [], NOW, 1.10)
+        self.assertTrue(picks)
+        self.assertEqual(picks[0]["quote_type"], "derived")
+        self.assertIsNone(picks[0]["odds"])
+        self.assertIsNone(picks[0]["ev"])
+
+    def test_empty_data_and_insufficient_training(self):
+        self.assertEqual(picker.rank([], self.past, self.model, [], NOW, 1.10), [])
+        with self.assertRaisesRegex(ValueError, "Not enough days"):
+            picker.fit_model([], NOW)
+
+    def test_cli_output_and_network_failure(self):
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"SPORTS_PICKER_STATE_DIR": directory}), \
+                patch("picker.book_sportybet", return_value=(None, "SportyBet Nigeria API returned HTTP 403")) as book, \
+                patch("picker.get_model", return_value=(self.model, self.past)), \
+                patch("picker.fetch_live", return_value=([game(1000, NOW + timedelta(minutes=30))], 1)) as fetch:
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                self.assertEqual(picker.main(["--json", "--target-odds", "1.10"]), 0)
+            result = json.loads(stdout.getvalue())
+            self.assertEqual(result["top_pick"]["odds"], 1.11)
+            self.assertIsNone(result["sportybet_code"])
+            self.assertIn("HTTP 403", result["sportybet_code_reason"])
+            self.assertIn("WAT", picker.render(result))
+            self.assertTrue((Path(directory) / "pick_history.json").is_file())
+            book.reset_mock()
+            with contextlib.redirect_stdout(io.StringIO()) as disabled:
+                self.assertEqual(picker.main(["--json", "--no-sportybet"]), 0)
+            self.assertIn("Disabled", json.loads(disabled.getvalue())["sportybet_code_reason"])
+            book.assert_not_called()
+            fetch.return_value = ([], 1)
+            with contextlib.redirect_stdout(io.StringIO()) as empty:
+                self.assertEqual(picker.main([]), 0)
+            self.assertIn("No qualifying pick", empty.getvalue())
+            fetch.return_value = ([], 0)
+            with contextlib.redirect_stdout(io.StringIO()) as error:
+                self.assertEqual(picker.main(["--json"]), 1)
+            self.assertEqual(json.loads(error.getvalue())["status"], "error")
+
+    def test_cli_outputs_exact_sportybet_booking_with_fallback_candidate(self):
+        games = [game(1000 + i, NOW + timedelta(minutes=30 + i)) for i in range(2)]
+        booking = {"code": "ABC123", "market": "Handicap (incl. overtime) -9.5", "selection": "Away Team (+9.5)",
+                   "odds": 1.14, "candidate_index": 1}
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"SPORTS_PICKER_STATE_DIR": directory}), \
+                patch("picker.book_sportybet", return_value=(booking, None)), \
+                patch("picker.get_model", return_value=(self.model, self.past)), \
+                patch("picker.fetch_live", return_value=(games, 1)):
+            args = Mock(retrain=False, target_odds=1.10, no_sportybet=False)
+            result = picker.run(args, Path(directory), NOW)
+        self.assertEqual(result["sportybet_code"], "ABC123")
+        self.assertEqual(result["sportybet"]["odds"], 1.14)
+        self.assertNotEqual(result["top_pick"]["odds"], result["sportybet"]["odds"])
+        self.assertIn("ABC123 | Away Team (+9.5) | Handicap (incl. overtime) -9.5 | 1.14 decimal", picker.render(result))
+        self.assertIn(":1001:", result["top_pick"]["key"])
+
+    def test_subprocess_entry_point(self):
+        output = subprocess.run([sys.executable, str(Path(picker.__file__)), "--help"],
+                                check=True, capture_output=True, text=True)
+        self.assertIn("--retrain", output.stdout)
+        self.assertIn("--no-sportybet", output.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
