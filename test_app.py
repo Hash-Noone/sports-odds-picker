@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app import app
+from feeds import LEAGUES
 
 
 class AppTests(unittest.TestCase):
@@ -23,6 +24,9 @@ class AppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("text/html", response.headers["content-type"])
         self.assertIn("1.10 Sports Odds ML Picker", response.text)
+        for league in LEAGUES:
+            with self.subTest(league=league):
+                self.assertIn(f'"{league}":', response.text)
 
     def test_index_serves_sportybet_booking_ui(self):
         html = self.client.get("/").text

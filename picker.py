@@ -252,13 +252,13 @@ def rank(games, past, model, history, now, target):
         order = (key not in seen, priority, now <= start < end_hour, score, -timing, key)
         pick = {k: v for k, v in option.items() if k != "features"}
         if price is None:
-            reason = "Projected fair odds; no verified bookmaker price."
+            reason = "No bookmaker price was found for this bet, so its odds are a model estimate."
         elif game["state"] == "in":
-            reason = "Live price; win probability comes from a pregame-trained model."
+            reason = "This game is in progress, but the model only uses information from before the start."
         else:
-            reason = "Ranked by price, calibrated win probability, EV and kickoff."
+            reason = "Ranked using the bookmaker price, win probability, expected value and start time."
         if price is not None and option["line"] is not None and option["line"].is_integer():
-            reason += " EV treats pushes as non-wins."
+            reason += " If the result lands exactly on the line, the bet is usually refunded; expected value counts that as not winning."
         pick.update(key=key, league=game["league"], home=game["home"], away=game["away"],
                     kickoff_wat=start.astimezone(WAT).isoformat(), pick=label(game, option),
                     p_model=p, ev=ev, fair_odds=fair, repeated=key in seen,

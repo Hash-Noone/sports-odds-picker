@@ -85,6 +85,12 @@
     dd { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
     .selection { font-weight: 750; color: var(--accent); }
     summary { cursor: pointer; font-weight: 750; }
+    .hint { color: var(--muted); font-size: .85rem; font-weight: 400; }
+    .controls .hint { flex-basis: 100%; }
+    details h3 { margin-top: 1.25rem; }
+    details dl { margin-top: .5rem; }
+    details dt { color: var(--text); font-weight: 750; font-size: 1rem; margin-top: .6rem; }
+    details dd { font-weight: 400; }
     ol { margin-bottom: 0; padding-left: 1.4rem; }
     li + li { margin-top: .5rem; }
     footer { color: var(--muted); font-size: .85rem; }
@@ -100,7 +106,7 @@
     <header>
       <p class="eyebrow">Sports analytics</p>
       <h1>1.10 Sports Odds ML Picker</h1>
-      <p class="subtitle">Find upcoming picks near your target decimal odds and see how the model rates their chances.</p>
+      <p class="subtitle">Find upcoming sports bets priced near the odds you choose, and see how likely a machine learning (ML) model thinks each one is to win. New here? Open “How it works” below.</p>
     </header>
 
     <div class="stack">
@@ -110,6 +116,7 @@
         </label>
         <button type="submit" name="retrain" value="false">Get Top Pick</button>
         <button type="submit" name="retrain" value="true" class="secondary">Retrain Model</button>
+        <p class="hint">Target odds are decimal odds: at 1.10, a winning bet of 100 pays back 110 (10 profit). Retrain Model re-learns from the latest results first. It is slower and rarely needed, because the model retrains itself once it is a day old.</p>
       </form>
 
       <div id="notice">
@@ -126,6 +133,7 @@
           <div id="top-pick"></div>
           <section class="card" id="sportybet-booking" aria-labelledby="sportybet-title">
             <h3 id="sportybet-title">SportyBet Booking Code</h3>
+            <p class="hint">SportyBet is a betting website. A booking code is a short code that loads a bet there, so you do not have to find it by hand.</p>
             <div id="sportybet-code-controls" hidden>
               <div class="booking-code-row">
                 <code id="sportybet-code"></code>
@@ -141,12 +149,14 @@
           </section>
         </section>
         <section id="runners" aria-labelledby="runners-title" hidden>
-          <h2 id="runners-title">Runner-ups</h2>
+          <h2 id="runners-title">Runner-ups (next best picks)</h2>
           <div id="runner-ups"></div>
         </section>
         <section class="panel card" id="model" aria-labelledby="model-title" hidden>
           <h2 id="model-title">Model Info</h2>
-          <p id="model-name"></p>
+          <p>These numbers describe how the model was built and checked. An “example” (or row) is one possible bet on a finished game, marked won or lost, so one game gives several examples.</p>
+          <p class="hint" id="model-name"></p>
+          <p class="hint" id="model-stale" hidden>The latest retraining failed, so an older saved model is being used.</p>
           <dl class="metrics" id="model-metrics"></dl>
         </section>
       </div>
@@ -154,12 +164,37 @@
       <details class="panel">
         <summary>How it works</summary>
         <ol>
-          <li><strong>Fetch ESPN data.</strong> The picker gathers upcoming games, recent results and available odds.</li>
-          <li><strong>Estimate win probabilities.</strong> A logistic regression model learns from past games and adjusts its estimates using a separate set of results.</li>
-          <li><strong>Rank picks near your target odds.</strong> The picker weighs price, estimated win probability, expected value and kickoff time. Model fair odds are estimates, not bookmaker quotes.</li>
+          <li><strong>Collect data.</strong> The picker asks ESPN for games starting in the next 36 hours, their bookmaker odds, and finished games from the last 30 days.</li>
+          <li><strong>Make practice examples.</strong> For each finished game it lists possible bets and marks each one as won or lost.</li>
+          <li><strong>Teach the model.</strong> Using the oldest 70% of game days, a logistic regression model learns which facts go with winning: the chance suggested by the bookmaker’s odds, home or away, recent wins and score margins, sport and bet type.</li>
+          <li><strong>Correct and test it.</strong> The next 15% of days are used to adjust the percentages (called calibration). The newest 15% are kept aside to measure how wrong the model is on games it did not learn from.</li>
+          <li><strong>Find bets near your target.</strong> The model gives each upcoming bet a win probability. Odds may be from 0.05 below to 0.10 above your target (1.05 to 1.20 for a target of 1.10). The picker also estimates “safer” bets that have no listed price, such as a bigger points head start. Their model fair odds must be in the same range.</li>
+          <li><strong>Put them in order.</strong> Bets that have not been the top pick in the last 24 hours come first. Next, real bookmaker prices (straight win bets first) come before estimates, then games starting within the current hour. Within each of those groups, a score decides: it rewards a higher win probability and expected value, and marks down odds far from your target and later start times. The best is the top pick and the next three are runner-ups, so asking again can show a different top pick.</li>
         </ol>
+        <h3>What the numbers mean</h3>
+        <dl>
+          <dt>Decimal odds</dt>
+          <dd>What a winning bet pays back for each 1 you bet, including your 1. Odds of 1.10 pay 110 for a bet of 100. A losing bet pays nothing.</dd>
+          <dt>Win probability</dt>
+          <dd>The model’s estimate of how often a bet like this wins. 90% means about 9 wins in 10, so it still loses about 1 time in 10.</dd>
+          <dt>Model fair odds</dt>
+          <dd>1 divided by the win probability. A 90% chance gives 1 ÷ 0.90 = 1.11. No bookmaker has offered this price.</dd>
+          <dt>Expected value (EV)</dt>
+          <dd>Average profit or loss if you could repeat the bet many times: win probability × odds − 1. With 90% and odds of 1.10 it is 0.90 × 1.10 − 1 = −1%, an average loss of 1 per 100 bet.</dd>
+        </dl>
+        <h3>Bet types</h3>
+        <dl>
+          <dt>Moneyline</dt>
+          <dd>Pick who wins the game (or, in soccer, a draw).</dd>
+          <dt>Spread</dt>
+          <dd>The team gets a head start (+) or a handicap (−) added to its final score before deciding the bet. An “alternate spread” uses a different number from the bookmaker’s main one.</dd>
+          <dt>Total</dt>
+          <dd>Whether both teams together score over or under a number.</dd>
+          <dt>Double chance</dt>
+          <dd>Soccer only: your team wins or draws.</dd>
+        </dl>
       </details>
-      <footer>Probabilities and expected value are estimates, not guarantees.</footer>
+      <footer>Probabilities and expected value are estimates, not guarantees. All times are West Africa Time (WAT, UTC+1).</footer>
     </div>
   </main>
 
@@ -178,8 +213,23 @@
       hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Africa/Lagos",
     });
     const trainedAt = new Intl.DateTimeFormat(undefined, {
-      dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+      dateStyle: "medium", timeStyle: "short", hourCycle: "h23", timeZone: "Africa/Lagos",
     });
+    const leagues = {
+      "basketball/nba": "NBA basketball",
+      "football/nfl": "NFL American football",
+      "hockey/nhl": "NHL ice hockey",
+      "baseball/mlb": "MLB baseball",
+      "basketball/mens-college-basketball": "US men’s college basketball",
+      "football/college-football": "US college football",
+      "soccer/eng.1": "English Premier League soccer",
+      "soccer/esp.1": "Spanish La Liga soccer",
+      "soccer/ita.1": "Italian Serie A soccer",
+      "soccer/ger.1": "German Bundesliga soccer",
+      "soccer/fra.1": "French Ligue 1 soccer",
+      "soccer/uefa.champions": "UEFA Champions League soccer",
+      "soccer/usa.1": "Major League Soccer",
+    };
 
     function element(tag, value, className) {
       const node = document.createElement(tag);
@@ -189,27 +239,50 @@
     }
 
     function displayMetrics(list, entries) {
-      list.replaceChildren(...entries.map(([label, value]) => {
+      list.replaceChildren(...entries.map(([label, value, hint]) => {
         const metric = element("div");
-        metric.append(element("dt", label), element("dd", value));
+        metric.append(element("dt", label), element("dd", value), element("dd", hint, "hint"));
         return metric;
       }));
+    }
+
+    function winCondition(pick) {
+      if (pick.side === "draw") return "Wins only if the game ends in a draw.";
+      const sport = pick.league.split("/")[0];
+      const unit = { soccer: "goals", hockey: "goals", baseball: "runs" }[sport] || "points";
+      if (pick.market === "total") {
+        return `Wins if both teams together score ${pick.side} ${pick.line} ${unit}.`;
+      }
+      const team = pick[pick.side];
+      const opponent = pick.side === "home" ? pick.away : pick.home;
+      if (pick.market === "moneyline") return `Wins if ${team} win the game.`;
+      if (pick.market === "double chance") return `Wins if ${team} win or draw.`;
+      const change = pick.line < 0 ? `Take ${-pick.line} ${unit} away from` : `Add ${pick.line} ${unit} to`;
+      return `${change} the final score of ${team}. The bet wins if they are then ahead of ${opponent}.`;
     }
 
     function pickCard(pick, runnerUp = false) {
       const card = element("article", undefined, runnerUp ? "panel card" : "card");
       const metrics = element("dl", undefined, "metrics");
       const quoted = pick.odds != null;
+      const chance = `${(100 * pick.p_model).toFixed(1)}%`;
+      const odds = (quoted ? pick.odds : pick.fair_odds).toFixed(2);
+      const ev = pick.ev == null ? null : `${pick.ev > 0 ? "+" : ""}${(100 * pick.ev).toFixed(1)}%`;
       displayMetrics(metrics, [
-        ["Odds", quoted ? `${pick.odds.toFixed(2)} · ${pick.bookmaker}` : `${pick.fair_odds.toFixed(2)} · Model fair odds`],
-        ["ML win probability", `${(100 * pick.p_model).toFixed(1)}%`],
-        ["Expected value (EV)", pick.ev == null ? "Unavailable" : `${pick.ev > 0 ? "+" : ""}${(100 * pick.ev).toFixed(1)}%`],
+        quoted
+          ? ["Bookmaker odds", odds, `Offered by ${pick.bookmaker}. A winning bet of 100 pays back about ${(100 * pick.odds).toFixed(0)}.`]
+          : ["Model fair odds", odds, `Estimate, not a bookmaker price: 1 ÷ ${chance} win probability.`],
+        ["Win probability", chance, "The model’s estimate, not a promise."],
+        ["Expected value (EV)", ev ?? "Not available",
+          ev == null ? "Needs a real bookmaker price."
+            : `On average ${pick.ev < 0 ? "lose" : "gain"} about ${Math.abs(100 * pick.ev).toFixed(1)} per 100 bet.`],
       ]);
       card.append(
-        element("p", pick.league, "eyebrow"),
-        element("h3", `${pick.away} @ ${pick.home}`),
-        element("p", `${kickoff.format(new Date(pick.kickoff_wat))} WAT`, "muted"),
-        element("p", pick.pick, "selection"),
+        element("p", leagues[pick.league] || pick.league, "eyebrow"),
+        element("h3", `${pick.away} at ${pick.home}`),
+        element("p", `Starts ${kickoff.format(new Date(pick.kickoff_wat))} WAT · ${pick.home} play at home`, "muted"),
+        element("p", `Bet: ${pick.pick}`, "selection"),
+        element("p", winCondition(pick)),
         metrics,
         element("p", pick.rationale, "muted"),
       );
@@ -294,7 +367,8 @@
     }
 
     function displayResult(result) {
-      byId("status").textContent = result.status;
+      byId("status").textContent = !result.top_pick || result.sportybet_code ? result.status
+        : result.top_pick.odds == null ? "Estimate only (no bookmaker price)" : "Real bookmaker price";
       byId("top-pick").replaceChildren(result.top_pick
         ? pickCard(result.top_pick)
         : element("p", "No picks met these odds. Try a different target or check again later.", "muted"));
@@ -306,13 +380,15 @@
 
       const model = result.model;
       if (model) {
-        byId("model-name").textContent = model.model;
+        byId("model-name").textContent = `Method: ${model.model}. In plain words: a formula turns facts about a bet into a chance from 0% to 100%, then a second step corrects that chance using newer games.`;
+        byId("model-stale").hidden = !model.stale;
         displayMetrics(byId("model-metrics"), [
-          ["Trained at", `${trainedAt.format(new Date(model.trained_at))} UTC`],
-          ["Training rows", number.format(model.training_rows)],
-          ["Calibration rows", number.format(model.calibration_rows)],
-          ["Test rows", number.format(model.test_rows)],
-          ["Held-out Brier score", model.heldout_brier.toFixed(4)],
+          ["Last trained", `${trainedAt.format(new Date(model.trained_at))} WAT`, "When the model last learned from results."],
+          ["Training examples", number.format(model.training_rows), "From the oldest games, used to learn patterns."],
+          ["Calibration examples", number.format(model.calibration_rows), "From newer games, used to correct the percentages."],
+          ["Test examples", number.format(model.test_rows), "From the newest games, never learned from, only checked."],
+          ["Test error (Brier score)", model.heldout_brier.toFixed(4),
+            "Lower is better. 0 is perfect; guessing 50% every time scores 0.25. It is not a win rate."],
         ]);
       }
       byId("model").hidden = !model;
@@ -329,8 +405,9 @@
       byId("results").hidden = true;
       copyRequest++;
       resetCopyFeedback();
-      const action = retrain ? "Retraining the model…" : "Finding your pick…";
-      byId("progress").textContent = `${action} The first run trains on 30 days of ESPN data and can take 20–30 seconds or longer.`;
+      byId("progress").textContent = retrain
+        ? "Retraining the model on the last 30 days of results… This can take 30 seconds or longer."
+        : "Finding your pick… Usually a few seconds, but longer if the model needs retraining.";
       try {
         const response = await fetch(`/api/pick?${params}`);
         const result = await response.json();
