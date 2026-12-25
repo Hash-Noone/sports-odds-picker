@@ -54,10 +54,17 @@ async def pick(target_odds: float = 1.10, retrain: bool = False):
 
 
 @app.get("/api/history")
-def history():
+def history(check: bool = False):
     headers = {"Cache-Control": "no-store"}
     try:
-        return JSONResponse({"history": picker.recent_pick_history(state_dir(), datetime.now(timezone.utc))},
-                            headers=headers)
+        state = state_dir()
+        if check and state.is_dir():
+            with (state / ".picker.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                entries = picker.settle_history(state, datetime.now(timezone.utc))
+        else:
+            entries = picker.load_pick_history(state, datetime.now(timezone.utc))
+        return JSONResponse({"history": picker.recent_history(entries),
+                             "record": picker.summarize_history(entries)}, headers=headers)
     except (OSError, ValueError):
         return JSONResponse({"error": "Could not load pick history."}, status_code=503, headers=headers)

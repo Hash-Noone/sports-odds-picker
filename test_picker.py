@@ -97,6 +97,121 @@ class FeedTests(unittest.TestCase):
             sportybet.browser_request(page, "factsCenter/event", {"eventId": "sr:match:1"})
 
 
+class ResultTests(unittest.TestCase):
+    def test_outcomes(self):
+        cases = [
+            ("moneyline", "home", None, [3, 1], "won"),
+            ("moneyline", "home", None, [1, 1], "lost"),
+            ("moneyline", "away", None, [1, 3], "won"),
+            ("moneyline", "away", None, [3, 1], "lost"),
+            ("moneyline", "draw", None, [1, 1], "won"),
+            ("moneyline", "draw", None, [3, 1], "lost"),
+            ("double chance", "away", None, [1, 1], "won"),
+            ("double chance", "home", None, [3, 1], "won"),
+            ("double chance", "away", None, [3, 1], "lost"),
+            ("spread", "home", -7.5, [112, 104], "won"),
+            ("spread", "home", -8.5, [112, 104], "lost"),
+            ("spread", "away", 8, [112, 104], "push"),
+            ("alternate spread", "away", 8.5, [112, 104], "won"),
+            ("total", "over", 215.5, [112, 104], "won"),
+            ("total", "over", 216.5, [112, 104], "lost"),
+            ("total", "under", 216.5, [112, 104], "won"),
+            ("total", "under", 215.5, [112, 104], "lost"),
+            ("total", "under", 216, [112, 104], "push"),
+            ("total", "over", None, [112, 104], "pending"),
+        ]
+        for market, side, line, scores, result in cases:
+            with self.subTest(market=market, side=side, line=line, scores=scores):
+                self.assertEqual(picker.pick_outcome(scores, dict(market=market, side=side, line=line)), result)
+
+    def test_scoreboard_dates_and_missing_games(self):
+        now = NOW + timedelta(days=1)
+        started = {"league": LEAGUE, "event_id": "1", "kickoff_wat": "2026-12-26T00:15:00+01:00"}
+        fallback = {"league": LEAGUE, "event_id": "2", "picked_at": NOW.isoformat()}
+        future = {**started, "event_id": "3", "kickoff_wat": (now + timedelta(days=2)).isoformat()}
+        final = game(1, scores=[110, 100])
+
+        def scoreboard(job):
+            return job, {
+                "20261224": None,
+                "20261225": [game(2), game(3, scores=[110, 100])],
+                "20261226": [final, game(4, scores=[110, 100])],
+            }[job[1]]
+
+        with patch("feeds.scoreboard", side_effect=scoreboard) as boards:
+            scores = feeds.fetch_scores([started, started, fallback, future], now)
+        self.assertEqual(scores, {f"{LEAGUE}:1": final})
+        self.assertCountEqual([call.args[0] for call in boards.call_args_list],
+                              [(LEAGUE, day) for day in ("20261224", "20261225", "20261226")])
+
+    def test_settlement_uses_cache_and_loaded_past_before_fetching(self):
+        def legacy(event_id, market="moneyline", side="home", line="None"):
+            return {"key": f"{LEAGUE}:{event_id}:{market}:{side}:{line}",
+                    "picked_at": (NOW - timedelta(hours=4)).isoformat()}
+
+        already = {**legacy(7), "result": "won", "score": {"home": 1, "away": 0},
+                   "settled_at": (NOW - timedelta(hours=1)).isoformat()}
+        with TemporaryDirectory() as directory, patch("picker.fetch_scores", return_value={
+            f"{LEAGUE}:3": game(3, scores=[112, 104]), f"{LEAGUE}:4": game(4),
+            f"{LEAGUE}:6": {**game(6), "state": "post"},
+        }) as fetch:
+            state = Path(directory)
+            path = state / "pick_history.json"
+            picker.save(path, [legacy(1), legacy(2, side="away"), legacy(3, "spread", "away", "8"),
+                               legacy(4), legacy(5), legacy(6), already])
+            picker.save(state / "training_data.json",
+                        {"boards": {"board": [game(1, scores=[2, 1])]}, "odds": {}})
+            history = picker.settle_history(state, NOW, [game(2, scores=[2, 1])])
+            self.assertEqual(history, picker.read_json(path, []))
+            self.assertEqual([item["event_id"] for item in fetch.call_args.args[0]], ["3", "4", "5", "6"])
+            self.assertEqual(history[2]["line"], 8.0)
+            self.assertEqual(history[2]["score"], {"home": 112, "away": 104})
+            self.assertEqual(history[2]["settled_at"], NOW.isoformat())
+            self.assertEqual(history[2]["pick"], "Away Team +8 (spread)")
+            self.assertIsNone(history[3]["score"])
+            self.assertIsNone(history[4]["settled_at"])
+            self.assertEqual(history[6]["settled_at"], already["settled_at"])
+            self.assertEqual(picker.summarize_history(history), {
+                "won": 2, "lost": 1, "push": 1, "pending": 3, "settled": 4, "hit_rate": 2 / 3,
+            })
+            picker.save(path, [item for item in history if item["result"] != "pending"])
+            fetch.reset_mock()
+            picker.settle_history(state, NOW)
+            fetch.assert_not_called()
+
+    def test_run_with_no_live_games_and_results_only_cli(self):
+        legacy = {"key": f"{LEAGUE}:1:moneyline:home:None",
+                  "picked_at": (NOW - timedelta(hours=4)).isoformat()}
+        final = game(1, scores=[112, 104])
+        with TemporaryDirectory() as directory, patch.dict("os.environ", {"SPORTS_PICKER_STATE_DIR": directory}), \
+                patch("picker.datetime", wraps=datetime) as clock, \
+                patch("picker.fetch_live", return_value=([], 1)) as live, \
+                patch("picker.get_model") as model, \
+                patch("picker.fetch_scores", return_value={f"{LEAGUE}:1": final}) as scores:
+            clock.now.return_value = NOW
+            path = Path(directory) / "pick_history.json"
+            picker.save(path, [legacy])
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(picker.main(["--json"]), 0)
+            result = json.loads(stdout.getvalue())
+            self.assertIsNone(result["top_pick"])
+            self.assertEqual(result["history_summary"]["hit_rate"], 1)
+            self.assertEqual(result["recent_results"][0]["result"], "won")
+            live.reset_mock()
+            picker.save(path, [legacy])
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(picker.main(["--check-results"]), 0)
+            self.assertIn("Hit rate: 100.0% | 1 Won / 0 Lost / 0 Push / 0 Pending", stdout.getvalue())
+            self.assertIn("Away Team 104 – 112 Home Team", stdout.getvalue())
+            live.assert_not_called()
+            model.assert_not_called()
+            self.assertEqual(scores.call_count, 2)
+        self.assertEqual(picker.summarize_history([]), {
+            "won": 0, "lost": 0, "push": 0, "pending": 0, "settled": 0, "hit_rate": None,
+        })
+        self.assertIsNone(picker.summarize_history([{"result": "push"}])["hit_rate"])
+
+
 class SportyBetTests(unittest.TestCase):
     def setUp(self):
         self.pick = {"league": LEAGUE, "home": "Home Team", "away": "Away Team",
@@ -231,6 +346,7 @@ class ModelTests(unittest.TestCase):
         args = SimpleNamespace(target_odds=1.10, retrain=False, no_sportybet=True)
         with TemporaryDirectory() as directory, \
                 patch("picker.get_model", return_value=(self.model, self.past)), \
+                patch("picker.fetch_scores", return_value={}), \
                 patch("picker.fetch_live", return_value=(games, 1)) as fetch:
             state = Path(directory)
             history_path = state / "pick_history.json"
@@ -244,8 +360,10 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(first["runner_ups"][-1]["key"], legacy["key"])
             snapshot = {"key": top["key"], "league": LEAGUE, "home": "Home Team", "away": "Away Team",
                         "pick": "Home Team moneyline", "odds": 1.11, "fair_odds": top["fair_odds"],
-                        "picked_at": NOW.isoformat()}
-            self.assertEqual(picker.read_json(history_path, []), [legacy, snapshot])
+                        "picked_at": NOW.isoformat(), "kickoff_wat": top["kickoff_wat"],
+                        "market": "moneyline", "side": "home", "line": None, "event_id": top["event_id"],
+                        "result": "pending", "score": None, "settled_at": None}
+            self.assertEqual(picker.read_json(history_path, []), [picker.normalize_history_entry(legacy), snapshot])
 
             second = picker.run(args, state, NOW + timedelta(minutes=1))
             self.assertNotEqual(second["top_pick"]["key"], top["key"])
@@ -268,6 +386,7 @@ class ModelTests(unittest.TestCase):
                 patch("picker.datetime", wraps=datetime) as clock, \
                 patch("picker.book_sportybet", return_value=(None, "SportyBet Nigeria API returned HTTP 403")) as book, \
                 patch("picker.get_model", return_value=(self.model, self.past)) as model, \
+                patch("picker.fetch_scores", return_value={}), \
                 patch("picker.fetch_live", return_value=([game(1000, NOW + timedelta(minutes=30))], 1)) as fetch:
             clock.now.return_value = NOW
             stdout = io.StringIO()

@@ -18,7 +18,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss
 from sklearn.pipeline import make_pipeline
 
-from feeds import PICK_WINDOW, devig, fetch_live, parse_time, refresh_training_data
+from feeds import PICK_WINDOW, devig, fetch_live, fetch_scores, parse_time, refresh_training_data
 from sportybet import book_sportybet
 
 
@@ -26,7 +26,9 @@ WAT = ZoneInfo("Africa/Lagos")
 HISTORY_WINDOW = timedelta(hours=24)
 HISTORY_RETENTION = timedelta(days=30)
 HISTORY_LIMIT = 12
-HISTORY_FIELDS = ("key", "league", "home", "away", "pick", "odds", "fair_odds")
+HISTORY_DISPLAY_FIELDS = ("key", "league", "home", "away", "pick", "odds", "fair_odds")
+HISTORY_FIELDS = (*HISTORY_DISPLAY_FIELDS, "kickoff_wat", "market", "side", "line", "event_id")
+PENDING_RESULT = {"result": "pending", "score": None, "settled_at": None}
 VERSION = 1
 SCALES = {"basketball": 8, "football": 8, "hockey": 1.3, "baseball": 2, "soccer": 0.9}
 
@@ -59,6 +61,25 @@ def save(path, data, serializer=json.dumps):
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def normalize_history_entry(entry):
+    entry = {**PENDING_RESULT, **entry}
+    if entry["result"] not in ("won", "lost", "push", "pending"):
+        entry.update(PENDING_RESULT)
+    parts = entry["key"].split(":")
+    if len(parts) == 5:
+        league, event_id, market, side, line = parts
+        try:
+            line = None if line == "None" else float(line)
+        except ValueError:
+            line = None
+        if line is not None and not math.isfinite(line):
+            line = None
+        for key, value in (("league", league), ("event_id", event_id),
+                           ("market", market), ("side", side), ("line", line)):
+            entry.setdefault(key, value)
+    return entry
+
+
 def load_pick_history(state, now):
     entries = read_json(state / "pick_history.json", [])
     if not isinstance(entries, list):
@@ -69,16 +90,73 @@ def load_pick_history(state, now):
             continue
         try:
             if now - parse_time(entry["picked_at"]) < HISTORY_RETENTION:
-                history.append(entry)
+                history.append(normalize_history_entry(entry))
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
     return history
 
 
 def recent_pick_history(state, now):
-    picks = (entry for entry in load_pick_history(state, now)
-             if all(field in entry for field in HISTORY_FIELDS))
+    return recent_history(load_pick_history(state, now))
+
+
+def recent_history(history):
+    picks = (entry for entry in history if all(field in entry for field in HISTORY_DISPLAY_FIELDS))
     return sorted(picks, key=lambda entry: parse_time(entry["picked_at"]), reverse=True)[:HISTORY_LIMIT]
+
+
+def summarize_history(history):
+    record = dict.fromkeys(("won", "lost", "push", "pending"), 0)
+    for entry in history:
+        record[entry.get("result", "pending")] += 1
+    decided = record["won"] + record["lost"]
+    return {**record, "settled": decided + record["push"],
+            "hit_rate": record["won"] / decided if decided else None}
+
+
+def final_score(game):
+    scores = game.get("scores")
+    if (game.get("state") == "post" and isinstance(scores, (list, tuple)) and len(scores) == 2
+            and all(isinstance(value, (int, float)) and math.isfinite(value) for value in scores)):
+        return scores
+    return None
+
+
+def settle_history(state, now, past=()):
+    history = load_pick_history(state, now)
+    pending = [entry for entry in history if entry["result"] == "pending"]
+    if not pending:
+        return history
+
+    cache = read_json(state / "training_data.json", {})
+    boards = cache.get("boards", {}) if isinstance(cache, dict) else {}
+    games = {f'{game["league"]}:{game["id"]}': game
+             for batch in (*boards.values(), past)
+             for game in batch if final_score(game) is not None}
+    missing = [entry for entry in pending if f'{entry.get("league")}:{entry.get("event_id")}' not in games]
+    if missing:
+        games.update(fetch_scores(missing, now))
+
+    changed = False
+    for entry in pending:
+        game = games.get(f'{entry.get("league")}:{entry.get("event_id")}', {})
+        scores = final_score(game)
+        if scores is None:
+            continue
+        result = pick_outcome(scores, entry)
+        if result == "pending":
+            continue
+        entry.update(result=result, score={"home": scores[0], "away": scores[1]}, settled_at=now.isoformat())
+        if "home" in game and "away" in game:
+            for field in ("home", "away"):
+                entry.setdefault(field, game[field])
+            entry.setdefault("pick", label(game, entry))
+        for field in ("odds", "fair_odds"):
+            entry.setdefault(field, None)
+        changed = True
+    if changed:
+        save(state / "pick_history.json", history)
+    return history
 
 
 def build_form(games):
@@ -138,17 +216,27 @@ def options(game, results, derived):
                         yield option(offer, "alternate spread", side, p, alternate, base=offer["book"])
 
 
-def settled_win(game, candidate):
-    home, away = game["scores"]
-    side, kind, line = (candidate[k] for k in ("side", "market", "line"))
+def pick_outcome(scores, candidate):
+    home, away = scores
+    side, kind, line = (candidate.get(k) for k in ("side", "market", "line"))
     margin = (home - away) * (-1 if side == "away" else 1)
-    if kind == "moneyline":
-        return int(margin == 0 if side == "draw" else margin > 0)
-    if kind == "double chance":
-        return int(margin >= 0)
-    if kind in {"spread", "alternate spread"}:
-        return int(margin + line > 0)
-    return int(home + away > line if side == "over" else home + away < line)
+    if kind == "moneyline" and side in ("home", "away", "draw"):
+        return "won" if (margin == 0 if side == "draw" else margin > 0) else "lost"
+    if kind == "double chance" and side in ("home", "away"):
+        return "won" if margin >= 0 else "lost"
+    if not isinstance(line, (float, int)) or not math.isfinite(line):
+        return "pending"
+    if kind in ("spread", "alternate spread") and side in ("home", "away"):
+        adjusted = margin + line
+    elif kind == "total" and side in ("over", "under"):
+        adjusted = (home + away - line) * (-1 if side == "under" else 1)
+    else:
+        return "pending"
+    return "won" if adjusted > 0 else "lost" if adjusted < 0 else "push"
+
+
+def settled_win(game, candidate):
+    return int(pick_outcome(game["scores"], candidate) == "won")
 
 
 def fit_model(games, now):
@@ -283,7 +371,7 @@ def rank(games, past, model, history, now, target):
             reason = "Ranked using the bookmaker price, win probability, expected value and start time."
         if price is not None and option["line"] is not None and option["line"].is_integer():
             reason += " If the result lands exactly on the line, the bet is usually refunded; expected value counts that as not winning."
-        pick.update(key=key, league=game["league"], home=game["home"], away=game["away"],
+        pick.update(key=key, event_id=game["id"], league=game["league"], home=game["home"], away=game["away"],
                     kickoff_wat=start.astimezone(WAT).isoformat(), pick=label(game, option),
                     p_model=p, ev=ev, fair_odds=fair, repeated=key in seen,
                     event_state=game["state"], rationale=reason)
@@ -293,6 +381,17 @@ def rank(games, past, model, history, now, target):
 
 
 def render(result):
+    record = result["history_summary"]
+    results = []
+    if record["settled"] or record["pending"]:
+        rate = "—" if record["hit_rate"] is None else f'{record["hit_rate"]:.1%}'
+        results.append(f'Hit rate: {rate} | {record["won"]} Won / {record["lost"]} Lost / '
+                       f'{record["push"]} Push / {record["pending"]} Pending')
+        latest = next((entry for entry in result["recent_results"] if entry["score"] is not None), None)
+        if latest:
+            score = latest["score"]
+            results.append(f'Latest result: {latest["pick"]} — {latest["result"].title()} | '
+                           f'{latest["away"]} {score["away"]:g} – {score["home"]:g} {latest["home"]}')
     pick = result["top_pick"]
     booking = result["sportybet"]
     code = result["sportybet_code_reason"]
@@ -300,7 +399,7 @@ def render(result):
         code = (f'{result["sportybet_code"]} | {booking["selection"]} | '
                 f'{booking["market"]} | {booking["odds"]:.2f} decimal')
     if not pick:
-        return f'{result["status"]}\nSportyBet code: {code}'
+        return "\n".join([result["status"], f"SportyBet code: {code}", *results])
     kickoff = parse_time(pick["kickoff_wat"]).strftime("%a %d %b, %H:%M WAT")
     if pick["odds"] is None:
         price = f'{pick["fair_odds"]:.2f} model fair odds (not a quote)'
@@ -314,23 +413,34 @@ def render(result):
         f'ML win probability {pick["p_model"]:.1%} | EV {ev}',
         pick["rationale"],
         f'SportyBet code: {code}',
+        *results,
     ])
 
 
-def run(args, state, now):
+def run(args, state, now, *, check_results=False):
     result = {"top_pick": None, "runner_ups": [], "model": None, "sportybet_code": None,
               "sportybet": None, "sportybet_code_reason": "No qualifying picker match to look up",
               "status": "No qualifying pick for games starting within the next hour"}
     if args.no_sportybet:
         result["sportybet_code_reason"] = "Disabled (--no-sportybet)"
-    games, reachable = fetch_live(now, os.getenv("THE_ODDS_API_KEY"))
-    if not reachable:
-        raise ValueError("No ESPN scoreboard request succeeded")
+    if check_results:
+        history = settle_history(state, now)
+        return {**result, "status": "Pick results checked",
+                "history_summary": summarize_history(history), "recent_results": recent_history(history)}
+
+    past = []
+    try:
+        games, reachable = fetch_live(now, os.getenv("THE_ODDS_API_KEY"))
+        if not reachable:
+            raise ValueError("No ESPN scoreboard request succeeded")
+        if games or args.retrain:
+            model, past = get_model(state, now, args.retrain)
+            result["model"] = model["metadata"]
+    finally:
+        history = settle_history(state, now, past)
     if not games and not args.retrain:
+        result.update(history_summary=summarize_history(history), recent_results=recent_history(history))
         return result
-    model, past = get_model(state, now, args.retrain)
-    result["model"] = model["metadata"]
-    history = load_pick_history(state, now)
     picks = rank(games, past, model, history, now, args.target_odds)
     if not args.no_sportybet and picks:
         booking, reason = book_sportybet(picks, args.target_odds)
@@ -344,8 +454,9 @@ def run(args, state, now):
                       status=("SportyBet booking available" if result["sportybet_code"]
                               else "Quoted pick" if picks[0]["odds"] else "Derived projection only"))
         history.append({**{field: picks[0][field] for field in HISTORY_FIELDS},
-                        "picked_at": now.isoformat()})
+                        "picked_at": now.isoformat(), **PENDING_RESULT})
         save(state / "pick_history.json", history)
+    result.update(history_summary=summarize_history(history), recent_results=recent_history(history))
     return result
 
 
@@ -353,6 +464,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Rank near-target odds for games starting within the next hour.")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of the text summary")
     parser.add_argument("--retrain", action="store_true", help="refresh and retrain now")
+    parser.add_argument("--check-results", action="store_true", help="check recorded results without generating a new pick")
     parser.add_argument("--target-odds", type=float, default=1.10)
     parser.add_argument("--no-sportybet", action="store_true", help="skip browser booking")
     args = parser.parse_args(argv)
@@ -363,7 +475,7 @@ def main(argv=None):
         state.mkdir(parents=True, exist_ok=True)
         with (state / ".picker.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            result = run(args, state, datetime.now(timezone.utc))
+            result = run(args, state, datetime.now(timezone.utc), check_results=args.check_results)
     except (OSError, ValueError) as exc:
         if args.json:
             print(json.dumps({"status": "error", "error": str(exc), "top_pick": None,

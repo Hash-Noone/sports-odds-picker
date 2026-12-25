@@ -40,7 +40,9 @@ class PickerUITests(unittest.TestCase):
         self.page.route("http://picker.test/", lambda route: route.fulfill(
             content_type="text/html", body=self.index))
         self.page.route("**/api/pick?*", self.requests.append)
-        self.page.route("**/api/history", lambda route: route.fulfill(json={"history": []}))
+        self.page.route("**/api/history", lambda route: route.fulfill(json={
+            "history": [], "record": {"won": 0, "lost": 0, "push": 0, "pending": 0, "settled": 0, "hit_rate": None},
+        }))
         with self.page.expect_request("**/api/pick?*"):
             self.page.goto("http://picker.test/")
         self.target = self.page.get_by_label("Target Odds", exact=True)

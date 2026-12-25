@@ -97,6 +97,10 @@
     #runner-ups { margin-top: .75rem; }
     #history-list { list-style: none; margin: 0; padding: 0; }
     #history-list li { display: grid; gap: .2rem; border-top: 1px solid var(--line); margin-top: .75rem; padding-top: .75rem; }
+    #history-check:disabled { cursor: wait; opacity: .6; }
+    .history-outcome { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+    .badge.lost { color: var(--error); background: var(--background); }
+    .badge.pending, .badge.push { color: var(--muted); background: var(--background); }
     .metrics { margin-top: .25rem; }
     .metrics > div { padding: .65rem .75rem; background: var(--background); border-radius: .5rem; }
     dt, .muted { color: var(--muted); }
@@ -190,7 +194,11 @@
       </div>
 
       <section class="panel card" aria-labelledby="history-title">
-        <h2 id="history-title">Recent Pick History</h2>
+        <div class="section-heading">
+          <h2 id="history-title">Recent Pick History</h2>
+          <button type="button" class="secondary" id="history-check">Check results</button>
+        </div>
+        <p id="history-record" aria-live="polite" hidden></p>
         <p id="history-message" class="muted" aria-live="polite">Loading pick history…</p>
         <ol id="history-list"></ol>
       </section>
@@ -268,6 +276,7 @@
       "soccer/uefa.champions": "Champions League",
     };
     const number = new Intl.NumberFormat();
+    const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
     const kickoff = new Intl.DateTimeFormat(undefined, {
       weekday: "short", day: "numeric", month: "short",
       hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Africa/Lagos",
@@ -323,6 +332,7 @@
     }
 
     function oddsLabel(pick) {
+      if (pick.odds == null && pick.fair_odds == null) return "Odds not recorded";
       if (pick.odds == null) return `${pick.fair_odds.toFixed(2)} · Model fair odds`;
       return [pick.odds.toFixed(2), pick.bookmaker].filter(Boolean).join(" · ");
     }
@@ -534,24 +544,45 @@
       heading.append(element("p", leagueLabel(pick.league), "league"), time);
       item.append(heading, element("p", `${pick.away} at ${pick.home}`),
         element("p", `${pick.pick} · ${oddsLabel(pick)}`, "selection"));
+      const labels = { won: "Won", lost: "Lost", push: "Push", pending: "Pending" };
+      const result = Object.hasOwn(labels, pick.result) ? pick.result : "pending";
+      const outcome = element("p", undefined, "history-outcome");
+      outcome.append(element("span", labels[result], `badge ${result}`));
+      if (pick.score) {
+        outcome.append(element("span", `Final: ${pick.away} ${pick.score.away} – ${pick.score.home} ${pick.home}`, "muted"));
+      }
+      item.append(outcome);
       return item;
     }
 
-    async function loadHistory() {
+    async function loadHistory(check = false) {
+      const button = byId("history-check");
+      if (button.disabled) return;
       const request = ++historyRequest;
       const message = byId("history-message");
+      if (check) {
+        button.disabled = true;
+        message.textContent = "Checking results…";
+        message.hidden = false;
+      }
       try {
-        const response = await fetch("/api/history");
+        const response = await fetch(check ? "/api/history?check=true" : "/api/history");
         if (!response.ok) throw new Error();
-        const { history } = await response.json();
+        const { history, record } = await response.json();
         if (request !== historyRequest) return;
         byId("history-list").replaceChildren(...history.map(historyItem));
-        message.textContent = "No recent picks yet.";
-        message.hidden = history.length > 0;
+        const summary = byId("history-record");
+        const rate = record.hit_rate === null ? "—" : percent.format(record.hit_rate);
+        summary.textContent = `Hit rate: ${rate} · ${record.won} Won / ${record.lost} Lost / ${record.push} Push / ${record.pending} Pending`;
+        summary.hidden = false;
+        message.textContent = !history.length ? "No recent picks yet." : check ? "Results checked." : "";
+        message.hidden = !message.textContent;
       } catch {
         if (request !== historyRequest) return;
-        message.textContent = "Could not load recent pick history.";
+        message.textContent = check ? "Could not check results. Please try again." : "Could not load recent pick history.";
         message.hidden = false;
+      } finally {
+        if (check) button.disabled = false;
       }
     }
 
@@ -633,6 +664,7 @@
     });
 
     restoreLocally();
+    byId("history-check").addEventListener("click", () => loadHistory(true));
     loadHistory();
     if (displayedTarget === undefined && target.validity.valid) loadPick();
   </script>

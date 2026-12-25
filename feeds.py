@@ -1,7 +1,7 @@
 import json
 import math
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -136,6 +136,44 @@ def scoreboard(job):
         return job, None
     games = [espn_event(raw, league) for raw in data.get("events", [])]
     return job, list(filter(None, games))
+
+
+def fetch_scores(entries, now):
+    event_days = {}
+    today = now.astimezone(timezone.utc).date()
+    for entry in entries:
+        league, event_id = entry.get("league"), entry.get("event_id")
+        if league not in LEAGUES or not event_id:
+            continue
+        try:
+            start = parse_time(entry.get("kickoff_wat") or entry["picked_at"])
+            if start > now:
+                continue
+            day = start.astimezone(timezone.utc).date()
+        except (KeyError, ValueError, TypeError, AttributeError):
+            continue
+        event_days.setdefault((league, str(event_id)), set()).add(day)
+    if not event_days:
+        return {}
+    results = {}
+    boards = {}
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        # ESPN can list late-night games on the previous US calendar day.
+        for offset in (0, -1, 1):
+            jobs = {}
+            for (league, event_id), days in event_days.items():
+                if f"{league}:{event_id}" in results:
+                    continue
+                for day in days:
+                    date = day + timedelta(days=offset)
+                    if date <= today:
+                        jobs.setdefault((league, date.strftime("%Y%m%d")), set()).add(event_id)
+            boards.update(pool.map(scoreboard, (job for job in jobs if job not in boards)))
+            for job, event_ids in jobs.items():
+                for game in boards[job] or []:
+                    if game["state"] == "post" and str(game["id"]) in event_ids:
+                        results[f'{job[0]}:{game["id"]}'] = game
+    return results
 
 
 def completed_odds(game):

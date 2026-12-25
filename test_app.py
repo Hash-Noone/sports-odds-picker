@@ -87,13 +87,54 @@ class AppTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["cache-control"], "no-store")
-        self.assertEqual(response.json(), {"history": picks[:12]})
+        expected = [
+            {**pick, "event_id": str(i), "market": "moneyline", "side": "home", "line": None,
+             "result": "pending", "score": None, "settled_at": None}
+            for i, pick in enumerate(picks[:12])
+        ]
+        self.assertEqual(response.json(), {"history": expected, "record": {
+            "won": 0, "lost": 0, "push": 0, "pending": 16, "settled": 0, "hit_rate": None,
+        }})
 
     def test_history_without_picks(self):
         response = self.client.get("/api/history")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"history": []})
+        self.assertEqual(response.json(), {"history": [], "record": {
+            "won": 0, "lost": 0, "push": 0, "pending": 0, "settled": 0, "hit_rate": None,
+        }})
         self.assertFalse(self.state.exists())
+
+    def test_check_history_settles_and_persists_under_picker_lock(self):
+        entry = {"key": "basketball/nba:10:moneyline:home:None",
+                 "picked_at": (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()}
+        self.state.mkdir()
+        path = self.state / "pick_history.json"
+        path.write_text(json.dumps([entry]))
+
+        def fetch(entries, now):
+            with (self.state / ".picker.lock").open() as lock:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(entries[0]["event_id"], "10")
+            return {"basketball/nba:10": {"league": "basketball/nba", "id": "10", "state": "post",
+                                        "home": "Home Team", "away": "Away Team", "scores": [112, 104]}}
+
+        with patch("picker.fetch_scores", side_effect=fetch) as scores:
+            self.assertEqual(self.client.get("/api/history").json()["record"]["pending"], 1)
+            scores.assert_not_called()
+            checked = self.client.get("/api/history?check=true")
+            self.assertEqual(checked.status_code, 200)
+            self.assertEqual(checked.headers["cache-control"], "no-store")
+            self.assertEqual(checked.json()["record"], {
+                "won": 1, "lost": 0, "push": 0, "pending": 0, "settled": 1, "hit_rate": 1.0,
+            })
+            item = checked.json()["history"][0]
+            self.assertEqual(item["result"], "won")
+            self.assertEqual(item["score"], {"home": 112, "away": 104})
+            self.assertIsNotNone(item["settled_at"])
+            self.assertEqual(json.loads(path.read_text()), [item])
+            self.assertEqual(self.client.get("/api/history?check=true").json(), checked.json())
+            scores.assert_called_once()
 
     def test_history_unavailable(self):
         self.state.mkdir()

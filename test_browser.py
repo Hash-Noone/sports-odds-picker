@@ -34,9 +34,11 @@ class BrowserTests(unittest.TestCase):
         self.addCleanup(self.page.close)
         self.pending = []
         self.history = []
+        self.record = {"won": 0, "lost": 0, "push": 0, "pending": 0, "settled": 0, "hit_rate": None}
         self.page.route(PAGE_URL, lambda route: route.fulfill(path=INDEX, content_type="text/html"))
         self.page.route("**/api/pick?*", self.pending.append)
-        self.page.route("**/api/history", lambda route: route.fulfill(json={"history": self.history}))
+        self.page.route("**/api/history", lambda route: route.fulfill(
+            json={"history": self.history, "record": self.record}))
         self.target = self.page.locator("#target")
         self.slider = self.page.get_by_role("slider", name="Target Odds Slider")
         self.submit = self.page.get_by_role("button", name="Get Top Pick")
@@ -158,4 +160,45 @@ class BrowserTests(unittest.TestCase):
         self.page.reload()
         expect(history_message).to_have_text("Could not load recent pick history.")
         expect(self.results).to_be_visible()
+        self.assertFalse(self.pending)
+
+    def test_check_results_updates_record_badges_and_scores_without_requesting_a_pick(self):
+        self.history.append({**PICK, "picked_at": "2026-01-01T13:00:00Z", "result": "pending"})
+        self.record["pending"] = 1
+        self.request("1.10", "initial")
+        self.fulfill(PICK)
+        record = self.page.locator("#history-record")
+        expect(record).to_have_text("Hit rate: — · 0 Won / 0 Lost / 0 Push / 1 Pending")
+        badges = self.page.locator("#history-list .badge")
+        expect(badges).to_have_text(["Pending"])
+        expect(self.page.locator("#history-list")).not_to_contain_text("Final:")
+
+        pending_check = []
+        check_url = "**/api/history?check=true"
+        self.page.route(check_url, pending_check.append)
+        button = self.page.get_by_role("button", name="Check results")
+        with self.page.expect_request(check_url):
+            button.click()
+        expect(button).to_be_disabled()
+        expect(self.page.locator("#history-message")).to_have_text("Checking results…")
+        with self.page.expect_response(check_url):
+            pending_check.pop().fulfill(json={
+                "history": [
+                    {**self.history[0], "result": result, "score": {"home": 112, "away": 104}}
+                    for result in ("won", "lost", "push")
+                ] + self.history,
+                "record": {"won": 1, "lost": 1, "push": 1, "pending": 1, "settled": 3, "hit_rate": 0.5},
+            })
+        expect(button).to_be_enabled()
+        expect(record).to_have_text("Hit rate: 50% · 1 Won / 1 Lost / 1 Push / 1 Pending")
+        expect(badges).to_have_text(["Won", "Lost", "Push", "Pending"])
+        expect(self.page.locator("#history-list li").first).to_contain_text("Final: Away 104 – 112 Home")
+
+        with self.page.expect_request(check_url):
+            button.click()
+        with self.page.expect_response(check_url):
+            pending_check.pop().fulfill(status=503)
+        expect(self.page.locator("#history-message")).to_have_text("Could not check results. Please try again.")
+        expect(button).to_be_enabled()
+        expect(badges).to_have_text(["Won", "Lost", "Push", "Pending"])
         self.assertFalse(self.pending)
