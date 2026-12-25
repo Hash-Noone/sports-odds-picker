@@ -43,9 +43,11 @@
     h2 { font-size: 1.2rem; }
     h3 { line-height: 1.25; overflow-wrap: anywhere; }
     .eyebrow { color: var(--accent); font-weight: 750; letter-spacing: .08em; text-transform: uppercase; font-size: .75rem; }
+    .league { color: var(--accent); font-weight: 750; font-size: .85rem; }
     .subtitle { color: var(--muted); max-width: 49ch; margin-top: .75rem; }
     .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 3vw, 1.5rem); }
     .stack, #results { display: grid; gap: 1rem; }
+    #results[aria-busy="true"] { opacity: .55; pointer-events: none; }
     .controls { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
     label { display: grid; gap: .25rem; font-weight: 650; }
     input, button { font: inherit; min-height: 2.75rem; padding: .5rem .85rem; border: 1px solid var(--line); border-radius: .55rem; }
@@ -60,7 +62,6 @@
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
     #notice { min-height: 1.6em; }
     #error { color: var(--error); }
-    #results[aria-busy="true"] { opacity: .7; }
     .section-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
     .badge { background: var(--badge); color: var(--accent); padding: .25rem .65rem; border-radius: 2rem; font-size: .8rem; font-weight: 700; }
     .card { display: grid; gap: .55rem; }
@@ -84,6 +85,8 @@
     #sportybet-unavailable { padding: .65rem .75rem; background: var(--background); border-radius: .5rem; }
     #runner-ups, .metrics { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
     #runner-ups { margin-top: .75rem; }
+    #history-list { list-style: none; margin: 0; padding: 0; }
+    #history-list li { display: grid; gap: .2rem; border-top: 1px solid var(--line); margin-top: .75rem; padding-top: .75rem; }
     .metrics { margin-top: .25rem; }
     .metrics > div { padding: .65rem .75rem; background: var(--background); border-radius: .5rem; }
     dt, .muted { color: var(--muted); }
@@ -171,6 +174,12 @@
         </section>
       </div>
 
+      <section class="panel card" aria-labelledby="history-title">
+        <h2 id="history-title">Recent Pick History</h2>
+        <p id="history-message" class="muted" aria-live="polite">Loading pick history…</p>
+        <ol id="history-list"></ol>
+      </section>
+
       <details class="panel">
         <summary>How it works</summary>
         <ol>
@@ -225,6 +234,23 @@
     const copyStatus = byId("copy-status");
     let copyRequest = 0;
     let copyTimer;
+    const targetKey = "sports-picker:target";
+    const resultKey = "sports-picker:last-result";
+    const leagueNames = new Map([
+      ["basketball/nba", "NBA"],
+      ["basketball/mens-college-basketball", "NCAAM"],
+      ["football/nfl", "NFL"],
+      ["football/college-football", "NCAAF"],
+      ["hockey/nhl", "NHL"],
+      ["baseball/mlb", "MLB"],
+      ["soccer/eng.1", "Premier League"],
+      ["soccer/esp.1", "La Liga"],
+      ["soccer/ita.1", "Serie A"],
+      ["soccer/ger.1", "Bundesliga"],
+      ["soccer/fra.1", "Ligue 1"],
+      ["soccer/usa.1", "MLS"],
+      ["soccer/uefa.champions", "Champions League"],
+    ]);
     const number = new Intl.NumberFormat();
     const kickoff = new Intl.DateTimeFormat(undefined, {
       weekday: "short", day: "numeric", month: "short",
@@ -233,21 +259,21 @@
     const trainedAt = new Intl.DateTimeFormat(undefined, {
       dateStyle: "medium", timeStyle: "short", hourCycle: "h23", timeZone: "Africa/Lagos",
     });
-    const leagues = {
-      "basketball/nba": "NBA basketball",
-      "football/nfl": "NFL American football",
-      "hockey/nhl": "NHL ice hockey",
-      "baseball/mlb": "MLB baseball",
-      "basketball/mens-college-basketball": "US men’s college basketball",
-      "football/college-football": "US college football",
-      "soccer/eng.1": "English Premier League soccer",
-      "soccer/esp.1": "Spanish La Liga soccer",
-      "soccer/ita.1": "Italian Serie A soccer",
-      "soccer/ger.1": "German Bundesliga soccer",
-      "soccer/fra.1": "French Ligue 1 soccer",
-      "soccer/uefa.champions": "UEFA Champions League soccer",
-      "soccer/usa.1": "Major League Soccer",
-    };
+    const pickedAt = new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium", timeStyle: "short", hourCycle: "h23", timeZone: "Africa/Lagos",
+    });
+    let historyRequest = 0;
+
+    function titleCase(slug) {
+      return slug.split(/[-_.]+/).filter(Boolean).map(word => word[0].toUpperCase() + word.slice(1)).join(" ");
+    }
+
+    function leagueLabel(slug) {
+      const key = slug.toLowerCase();
+      const [sport, league] = key.split("/");
+      const sportName = sport === "football" ? "American Football" : titleCase(sport);
+      return [sportName, leagueNames.get(key) ?? titleCase(league ?? "")].filter(Boolean).join(" · ");
+    }
 
     function element(tag, value, className) {
       const node = document.createElement(tag);
@@ -279,8 +305,16 @@
       return `${change} the final score of ${team}. The bet wins if they are then ahead of ${opponent}.`;
     }
 
-    function pickCard(pick, runnerUp = false) {
-      const card = element("article", undefined, runnerUp ? "panel card" : "card");
+    function oddsLabel(pick) {
+      if (pick.odds == null) return `${pick.fair_odds.toFixed(2)} · Model fair odds`;
+      return [pick.odds.toFixed(2), pick.bookmaker].filter(Boolean).join(" · ");
+    }
+
+    function pickCard(pick, rank) {
+      const card = element("article", undefined, rank ? "panel card" : "card");
+      const heading = element("div", undefined, "section-heading");
+      heading.append(element("p", leagueLabel(pick.league), "league"));
+      if (rank) heading.append(element("span", `#${rank}`, "badge"));
       const metrics = element("dl", undefined, "metrics");
       const quoted = pick.odds != null;
       const chance = `${(100 * pick.p_model).toFixed(1)}%`;
@@ -296,7 +330,7 @@
             : `On average ${pick.ev < 0 ? "lose" : "gain"} about ${Math.abs(100 * pick.ev).toFixed(1)} per 100 bet.`],
       ]);
       card.append(
-        element("p", leagues[pick.league] || pick.league, "eyebrow"),
+        heading,
         element("h3", `${pick.away} at ${pick.home}`),
         element("p", `Starts ${kickoff.format(new Date(pick.kickoff_wat))} WAT · ${pick.home} play at home`, "muted"),
         element("p", `Bet: ${pick.pick}`, "selection"),
@@ -393,7 +427,7 @@
       displayBooking(result);
 
       const runners = result.runner_ups.slice(0, 3);
-      byId("runner-ups").replaceChildren(...runners.map(pick => pickCard(pick, true)));
+      byId("runner-ups").replaceChildren(...runners.map((pick, index) => pickCard(pick, index + 2)));
       byId("runners").hidden = runners.length === 0;
 
       const model = result.model;
@@ -428,18 +462,74 @@
 
     target.addEventListener("input", () => {
       if (target.validity.valid) slider.value = target.value;
+      saveLocally(targetKey, target.value);
       updateProgress();
     });
 
     slider.addEventListener("input", () => {
       target.value = slider.valueAsNumber.toFixed(2);
+      saveLocally(targetKey, target.value);
       updateProgress();
     });
 
-    async function loadPick(retrain = false, initial = false) {
+    function historyItem(pick) {
+      const item = element("li");
+      const heading = element("div", undefined, "section-heading");
+      const time = element("time", `${pickedAt.format(new Date(pick.picked_at))} WAT`, "muted");
+      time.dateTime = pick.picked_at;
+      heading.append(element("p", leagueLabel(pick.league), "league"), time);
+      item.append(heading, element("p", `${pick.away} at ${pick.home}`),
+        element("p", `${pick.pick} · ${oddsLabel(pick)}`, "selection"));
+      return item;
+    }
+
+    async function loadHistory() {
+      const request = ++historyRequest;
+      const message = byId("history-message");
+      try {
+        const response = await fetch("/api/history");
+        if (!response.ok) throw new Error();
+        const { history } = await response.json();
+        if (request !== historyRequest) return;
+        byId("history-list").replaceChildren(...history.map(historyItem));
+        message.textContent = "No recent picks yet.";
+        message.hidden = history.length > 0;
+      } catch {
+        if (request !== historyRequest) return;
+        message.textContent = "Could not load recent pick history.";
+        message.hidden = false;
+      }
+    }
+
+    function saveLocally(key, value) {
+      try {
+        localStorage.setItem(key, value);
+      } catch {
+        // The picker still works when browser storage is unavailable.
+      }
+    }
+
+    function restoreLocally() {
+      try {
+        const savedTarget = localStorage.getItem(targetKey);
+        if (savedTarget !== null) target.value = savedTarget;
+        if (target.validity.valid) slider.value = target.value;
+        const saved = JSON.parse(localStorage.getItem(resultKey));
+        if (saved && Number.isFinite(saved.requestedTarget)) {
+          displayResult(saved.result, saved.requestedTarget);
+          if (target.valueAsNumber === saved.requestedTarget) progress.textContent = "Showing your last results.";
+          else updateProgress();
+        }
+      } catch {
+        // Unavailable or unreadable browser storage should not prevent a new pick.
+      }
+    }
+
+    async function loadPick(retrain = false) {
       if (loading || !form.reportValidity()) return;
       const requestedTarget = target.valueAsNumber;
       const params = new URLSearchParams({ target_odds: requestedTarget.toFixed(2), retrain });
+      saveLocally(targetKey, target.value);
       loading = true;
       for (const control of controls) control.disabled = true;
       error.hidden = true;
@@ -447,13 +537,9 @@
       copyButton.disabled = true;
       copyRequest++;
       resetCopyFeedback();
-      if (retrain) {
-        progress.textContent = "Retraining the model on the last 30 days of results… This can take 30 seconds or longer.";
-      } else if (initial) {
-        progress.textContent = "Finding your pick… Usually a few seconds, but longer if the model needs retraining.";
-      } else {
-        progress.textContent = displayedTarget === undefined ? "Finding your pick…" : "Updating your pick…";
-      }
+      progress.textContent = retrain
+        ? "Retraining the model on the last 30 days of results… This can take 30 seconds or longer."
+        : "Fetching live odds...";
       try {
         const response = await fetch(`/api/pick?${params}`);
         const result = await response.json();
@@ -462,6 +548,8 @@
           error.hidden = false;
         } else {
           displayResult(result, requestedTarget);
+          saveLocally(resultKey, JSON.stringify({ result, requestedTarget }));
+          loadHistory();
         }
       } catch {
         error.textContent = "Could not load picks. Please try again.";
@@ -480,7 +568,9 @@
       loadPick(event.submitter?.value === "true");
     });
 
-    loadPick(false, true);
+    restoreLocally();
+    loadHistory();
+    if (displayedTarget === undefined && target.validity.valid) loadPick();
   </script>
 </body>
 </html>

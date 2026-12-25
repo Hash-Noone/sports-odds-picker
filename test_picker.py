@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import feeds
@@ -191,6 +192,40 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(picks[0]["quote_type"], "derived")
         self.assertIsNone(picks[0]["odds"])
         self.assertIsNone(picks[0]["ev"])
+
+    def test_run_preserves_legacy_repeat_ranking_and_records_only_top_pick(self):
+        games = [game(1000 + i, NOW + timedelta(minutes=30 + i), markets=[offer()]) for i in range(4)]
+        original_top = picker.rank(games, self.past, self.model, [], NOW, 1.10)[0]
+        legacy = {"key": original_top["key"], "picked_at": (NOW - timedelta(minutes=1)).isoformat()}
+        args = SimpleNamespace(target_odds=1.10, retrain=False, no_sportybet=True)
+        with TemporaryDirectory() as directory, \
+                patch("picker.get_model", return_value=(self.model, self.past)), \
+                patch("picker.fetch_live", return_value=(games, 1)) as fetch:
+            state = Path(directory)
+            history_path = state / "pick_history.json"
+            picker.save(history_path, [legacy])
+
+            first = picker.run(args, state, NOW)
+            top = first["top_pick"]
+            self.assertNotEqual(top["key"], legacy["key"])
+            self.assertEqual(len(first["runner_ups"]), 3)
+            self.assertTrue(first["runner_ups"][-1]["repeated"])
+            self.assertEqual(first["runner_ups"][-1]["key"], legacy["key"])
+            snapshot = {"key": top["key"], "league": LEAGUE, "home": "Home Team", "away": "Away Team",
+                        "pick": "Home Team moneyline", "odds": 1.11, "fair_odds": top["fair_odds"],
+                        "picked_at": NOW.isoformat()}
+            self.assertEqual(picker.read_json(history_path, []), [legacy, snapshot])
+
+            second = picker.run(args, state, NOW + timedelta(minutes=1))
+            self.assertNotEqual(second["top_pick"]["key"], top["key"])
+            self.assertEqual([p["key"] for p in picker.recent_pick_history(state, NOW + timedelta(minutes=1))],
+                             [second["top_pick"]["key"], top["key"]])
+
+            fetch.return_value = ([], 1)
+            empty = picker.run(args, state, NOW + timedelta(minutes=2))
+            self.assertIsNone(empty["top_pick"])
+            self.assertEqual(empty["runner_ups"], [])
+            self.assertEqual(len(picker.read_json(history_path, [])), 3)
 
     def test_empty_data_and_insufficient_training(self):
         self.assertEqual(picker.rank([], self.past, self.model, [], NOW, 1.10), [])

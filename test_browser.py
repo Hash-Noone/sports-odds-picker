@@ -33,8 +33,10 @@ class BrowserTests(unittest.TestCase):
         self.page = self.browser.new_page()
         self.addCleanup(self.page.close)
         self.pending = []
+        self.history = []
         self.page.route(PAGE_URL, lambda route: route.fulfill(path=INDEX, content_type="text/html"))
         self.page.route("**/api/pick?*", self.pending.append)
+        self.page.route("**/api/history", lambda route: route.fulfill(json={"history": self.history}))
         self.target = self.page.locator("#target")
         self.slider = self.page.get_by_role("slider", name="Target Odds Slider")
         self.submit = self.page.get_by_role("button", name="Get Top Pick")
@@ -51,15 +53,15 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(request.value.url).query),
                          {"target_odds": [odds], "retrain": ["true" if retrain == "true" else "false"]})
 
-    def fulfill(self, top_pick):
+    def fulfill(self, top_pick, runner_ups=()):
         self.pending.pop(0).fulfill(json={
             "status": "Quoted pick" if top_pick else "No qualifying pick",
-            "top_pick": top_pick, "runner_ups": [], "model": None,
+            "top_pick": top_pick, "runner_ups": list(runner_ups), "model": None,
         })
 
     def test_initial_pick_and_target_controls(self):
         self.request("1.10", "initial")
-        expect(self.progress).to_contain_text("longer if the model needs retraining.")
+        expect(self.progress).to_have_text("Fetching live odds...")
         expect(self.results).to_be_hidden()
         for control in (self.target, self.slider, self.submit, self.retrain):
             expect(control).to_be_disabled()
@@ -90,7 +92,7 @@ class BrowserTests(unittest.TestCase):
         expect(self.progress).to_have_text("Results ready.")
         self.target.fill("2.00")
         self.request("2.00")
-        expect(self.progress).to_have_text("Updating your pick…")
+        expect(self.progress).to_have_text("Fetching live odds...")
         expect(self.results).to_have_attribute("aria-busy", "true")
         expect(self.result_target).to_have_text("Target odds: 1.10")
         self.fulfill(None)
@@ -112,9 +114,48 @@ class BrowserTests(unittest.TestCase):
         self.target.fill("2.00")
         self.request("2.00", "true")
         expect(self.progress).to_have_text("Retraining the model on the last 30 days of results… This can take 30 seconds or longer.")
+        expect(self.results).to_be_visible()
+        expect(self.results).to_have_css("opacity", "0.55")
         self.pending.pop(0).fulfill(status=503, json={"error": "No ESPN scoreboard request succeeded"})
         expect(self.error).to_have_text("No ESPN scoreboard request succeeded")
+        expect(self.results).to_have_css("opacity", "1")
         expect(self.progress).to_contain_text("Showing previous results")
         expect(self.result_target).to_have_text("Target odds: 1.10")
         for control in (self.target, self.slider, self.submit, self.retrain):
             expect(control).to_be_enabled()
+
+    def test_ranked_picks_and_history_restore_without_another_pick_request(self):
+        self.request("1.10", "initial")
+        history_message = self.page.locator("#history-message")
+        expect(history_message).to_have_text("No recent picks yet.")
+        self.history.append({**PICK, "picked_at": "2026-01-01T13:00:00Z"})
+        self.fulfill(PICK, [
+            {**PICK, "league": "football/nfl"},
+            {**PICK, "league": "ice-hockey/minor-league"},
+            {**PICK, "league": "soccer/eng.1"},
+        ])
+        runners = self.page.locator("#runner-ups")
+        expect(runners.locator(".badge")).to_have_text(["#2", "#3", "#4"])
+        expect(runners.locator(".league")).to_have_text(
+            ["American Football · NFL", "Ice Hockey · Minor League", "Soccer · Premier League"])
+        history_item = self.page.locator("#history-list li")
+        expect(history_item).to_contain_text("Basketball · NBA")
+        expect(history_item).to_contain_text("Away at Home")
+        expect(history_item).to_contain_text("Home moneyline · 1.11")
+        expect(history_item.locator("time")).to_have_attribute("datetime", "2026-01-01T13:00:00Z")
+
+        self.slider.press("ArrowRight")
+        expect(self.target).to_have_value("1.11")
+        self.page.reload()
+        expect(self.target).to_have_value("1.11")
+        expect(self.slider).to_have_value("1.11")
+        expect(self.result_target).to_have_text("Target odds: 1.10")
+        expect(runners.locator(".badge")).to_have_text(["#2", "#3", "#4"])
+        expect(history_item).to_have_count(1)
+        self.assertFalse(self.pending)
+
+        self.page.route("**/api/history", lambda route: route.fulfill(status=503))
+        self.page.reload()
+        expect(history_message).to_have_text("Could not load recent pick history.")
+        expect(self.results).to_be_visible()
+        self.assertFalse(self.pending)

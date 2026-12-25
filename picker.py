@@ -24,6 +24,9 @@ from sportybet import book_sportybet
 
 WAT = ZoneInfo("Africa/Lagos")
 HISTORY_WINDOW = timedelta(hours=24)
+HISTORY_RETENTION = timedelta(days=30)
+HISTORY_LIMIT = 12
+HISTORY_FIELDS = ("key", "league", "home", "away", "pick", "odds", "fair_odds")
 VERSION = 1
 SCALES = {"basketball": 8, "football": 8, "hockey": 1.3, "baseball": 2, "soccer": 0.9}
 
@@ -54,6 +57,28 @@ def save(path, data, serializer=json.dumps):
             Path(tmp.name).replace(path)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
+
+
+def load_pick_history(state, now):
+    entries = read_json(state / "pick_history.json", [])
+    if not isinstance(entries, list):
+        return []
+    history = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("key"), str):
+            continue
+        try:
+            if now - parse_time(entry["picked_at"]) < HISTORY_RETENTION:
+                history.append(entry)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return history
+
+
+def recent_pick_history(state, now):
+    picks = (entry for entry in load_pick_history(state, now)
+             if all(field in entry for field in HISTORY_FIELDS))
+    return sorted(picks, key=lambda entry: parse_time(entry["picked_at"]), reverse=True)[:HISTORY_LIMIT]
 
 
 def build_form(games):
@@ -302,9 +327,7 @@ def run(args, state, now):
         raise ValueError("No ESPN scoreboard request succeeded")
     model, past = get_model(state, now, args.retrain)
     result["model"] = model["metadata"]
-    history_path = state / "pick_history.json"
-    history = [p for p in read_json(history_path, [])
-               if now - parse_time(p["picked_at"]) < timedelta(days=30)]
+    history = load_pick_history(state, now)
     picks = rank(games, past, model, history, now, args.target_odds)
     if args.no_sportybet:
         result["sportybet_code_reason"] = "Disabled (--no-sportybet)"
@@ -319,8 +342,9 @@ def run(args, state, now):
         result.update(top_pick=picks[0], runner_ups=picks[1:4],
                       status=("SportyBet booking available" if result["sportybet_code"]
                               else "Quoted pick" if picks[0]["odds"] else "Derived projection only"))
-        history.append({"key": picks[0]["key"], "picked_at": now.isoformat()})
-        save(history_path, history)
+        history.append({**{field: picks[0][field] for field in HISTORY_FIELDS},
+                        "picked_at": now.isoformat()})
+        save(state / "pick_history.json", history)
     return result
 
 

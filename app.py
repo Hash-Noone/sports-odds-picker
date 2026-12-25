@@ -26,8 +26,12 @@ async def health():
     return {"status": "ok"}
 
 
+def state_dir():
+    return Path(os.getenv("SPORTS_PICKER_STATE_DIR") or Path(__file__).resolve().parent / "state")
+
+
 def run_picker(target_odds, retrain):
-    state = Path(os.getenv("SPORTS_PICKER_STATE_DIR") or Path(__file__).resolve().parent / "state")
+    state = state_dir()
     state.mkdir(parents=True, exist_ok=True)
     args = SimpleNamespace(target_odds=target_odds, retrain=retrain, no_sportybet=True)
     with (state / ".picker.lock").open("a") as lock:
@@ -47,3 +51,13 @@ async def pick(target_odds: float = 1.10, retrain: bool = False):
         return JSONResponse(await asyncio.to_thread(run_picker, target_odds, retrain), headers=headers)
     except (OSError, ValueError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=503, headers=headers)
+
+
+@app.get("/api/history")
+def history():
+    headers = {"Cache-Control": "no-store"}
+    try:
+        return JSONResponse({"history": picker.recent_pick_history(state_dir(), datetime.now(timezone.utc))},
+                            headers=headers)
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Could not load pick history."}, status_code=503, headers=headers)

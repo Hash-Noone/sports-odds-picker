@@ -1,8 +1,9 @@
 import errno
 import fcntl
+import json
 import os
 import unittest
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -66,6 +67,40 @@ class AppTests(unittest.TestCase):
         response = self.client.get("/api/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"status": "ok"})
+
+    def test_history_returns_recent_displayable_picks_newest_first(self):
+        now = datetime.now(timezone.utc)
+        picks = [
+            {"key": f"basketball/nba:{i}:moneyline:home:None",
+             "league": "basketball/nba", "home": "Home Team", "away": "Away Team",
+             "pick": "Home Team moneyline", "odds": 1.1, "fair_odds": 1.12,
+             "picked_at": (now - timedelta(hours=i)).isoformat()}
+            for i in range(15)
+        ]
+        legacy = {"key": "legacy", "picked_at": now.isoformat()}
+        expired = {**picks[0], "picked_at": (now - timedelta(days=31)).isoformat()}
+        malformed = {**picks[0], "picked_at": "invalid"}
+        self.state.mkdir()
+        (self.state / "pick_history.json").write_text(json.dumps([*picks[::-1], legacy, expired, malformed]))
+
+        response = self.client.get("/api/history")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.json(), {"history": picks[:12]})
+
+    def test_history_without_picks(self):
+        response = self.client.get("/api/history")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"history": []})
+        self.assertFalse(self.state.exists())
+
+    def test_history_unavailable(self):
+        self.state.mkdir()
+        (self.state / "pick_history.json").mkdir()
+        response = self.client.get("/api/history")
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"error": "Could not load pick history."})
 
     def test_pick_passes_arguments_and_holds_lock(self):
         result = {"status": "Quoted pick", "top_pick": {"odds": 1.12}, "runner_ups": [], "model": {}}
