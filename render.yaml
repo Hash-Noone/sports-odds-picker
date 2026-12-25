@@ -3,6 +3,7 @@ services:
     name: sports-odds-picker
     runtime: python
     plan: free
-    buildCommand: pip install -r requirements.txt
+    buildCommand: >-
+      pip install -r requirements.txt && python3 -c "from pathlib import Path; from datetime import datetime, timezone; import picker; state = Path('state'); state.mkdir(exist_ok=True); picker.get_model(state, datetime.now(timezone.utc), False)"
     startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health

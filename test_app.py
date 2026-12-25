@@ -1,5 +1,6 @@
 import errno
 import fcntl
+import os
 import unittest
 from datetime import timezone
 from pathlib import Path
@@ -63,6 +64,17 @@ class AppTests(unittest.TestCase):
                     self.assertEqual(response.status_code, 400)
                     self.assertIn("greater than 1.05", response.json()["error"])
         run.assert_not_called()
+
+    def test_pick_uses_build_state_by_default(self):
+        app_file = self.state.parent / "app.py"
+        with patch.dict("os.environ"), patch("app.__file__", str(app_file)), patch("picker.run") as run:
+            del os.environ["SPORTS_PICKER_STATE_DIR"]
+            run.return_value = {"status": "No qualifying pick"}
+            response = self.client.get("/api/pick")
+        self.assertEqual(response.status_code, 200)
+        state = app_file.parent / "state"
+        self.assertEqual(run.call_args.args[1], state)
+        self.assertTrue((state / ".picker.lock").is_file())
 
     def test_pick_reports_picker_errors(self):
         for error in (OSError("State unavailable"), ValueError("No ESPN scoreboard request succeeded")):

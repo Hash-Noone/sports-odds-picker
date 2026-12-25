@@ -1,5 +1,6 @@
 __pycache__/
 .venv/
+state/
 training_data.json
 model.pkl
 model_meta.json

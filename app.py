@@ -27,7 +27,7 @@ async def health():
 
 
 def run_picker(target_odds, retrain):
-    state = Path(os.getenv("SPORTS_PICKER_STATE_DIR") or "/tmp/sports_picker_state")
+    state = Path(os.getenv("SPORTS_PICKER_STATE_DIR") or Path(__file__).resolve().parent / "state")
     state.mkdir(parents=True, exist_ok=True)
     args = SimpleNamespace(target_odds=target_odds, retrain=retrain, no_sportybet=True)
     with (state / ".picker.lock").open("a") as lock:
