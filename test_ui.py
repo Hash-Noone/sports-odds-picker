@@ -125,7 +125,7 @@ class PickerUITests(unittest.TestCase):
         self.assertEqual(parse_qs(urlsplit(request.request.url).query)["retrain"], ["true"])
         request.fulfill(json=EMPTY_RESULT)
         expect(self.retrain).to_be_focused()
-        expect(self.page.get_by_text("No picks met these odds.", exact=False)).to_be_visible()
+        expect(self.page.get_by_text("No picks for games starting within the next hour matched your target odds.", exact=False)).to_be_visible()
         expect(self.page.locator("#result-target")).to_have_text("Target odds: 1.10")
         self.assertFalse(self.page.locator("#runners").is_visible())
 

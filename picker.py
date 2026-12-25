@@ -18,7 +18,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss
 from sklearn.pipeline import make_pipeline
 
-from feeds import devig, fetch_live, parse_time, refresh_training_data
+from feeds import PICK_WINDOW, devig, fetch_live, parse_time, refresh_training_data
 from sportybet import book_sportybet
 
 
@@ -242,13 +242,14 @@ def label(game, candidate):
 
 def rank(games, past, model, history, now, target):
     results = build_form(past)
-    start_hour = now.astimezone(WAT).replace(minute=0, second=0, microsecond=0)
-    end_hour = start_hour + timedelta(hours=1)
+    deadline = now + PICK_WINDOW
     lo, hi = target - .05, target + .10
     candidates = []
     for game in games:
         start = parse_time(game["start"])
-        for candidate in options(game, results, game["state"] != "in"):
+        if game["state"] != "pre" or not now <= start <= deadline:
+            continue
+        for candidate in options(game, results, True):
             if candidate["market"] not in model["metadata"]["markets"]:
                 continue
             price = candidate["odds"]
@@ -271,15 +272,13 @@ def rank(games, past, model, history, now, target):
             continue
         key = f'{game["league"]}:{game["id"]}:{option["market"]}:{option["side"]}:{option["line"]}'
         ev = p * price - 1 if price is not None else None
-        timing = max(0, (start - now).total_seconds()) / 3600
+        timing = (start - now).total_seconds() / 3600
         score = p + .35 * (ev or 0) - 1.4 * abs((price or fair) - target) - .006 * timing
         priority = 0 if price is None else 2 if option["market"] == "moneyline" else 1
-        order = (key not in seen, priority, now <= start < end_hour, score, -timing, key)
+        order = (key not in seen, priority, score, -timing, key)
         pick = {k: v for k, v in option.items() if k != "features"}
         if price is None:
             reason = "No bookmaker price was found for this bet, so its odds are a model estimate."
-        elif game["state"] == "in":
-            reason = "This game is in progress, but the model only uses information from before the start."
         else:
             reason = "Ranked using the bookmaker price, win probability, expected value and start time."
         if price is not None and option["line"] is not None and option["line"].is_integer():
@@ -321,17 +320,19 @@ def render(result):
 def run(args, state, now):
     result = {"top_pick": None, "runner_ups": [], "model": None, "sportybet_code": None,
               "sportybet": None, "sportybet_code_reason": "No qualifying picker match to look up",
-              "status": "No qualifying pick"}
+              "status": "No qualifying pick for games starting within the next hour"}
+    if args.no_sportybet:
+        result["sportybet_code_reason"] = "Disabled (--no-sportybet)"
     games, reachable = fetch_live(now, os.getenv("THE_ODDS_API_KEY"))
     if not reachable:
         raise ValueError("No ESPN scoreboard request succeeded")
+    if not games and not args.retrain:
+        return result
     model, past = get_model(state, now, args.retrain)
     result["model"] = model["metadata"]
     history = load_pick_history(state, now)
     picks = rank(games, past, model, history, now, args.target_odds)
-    if args.no_sportybet:
-        result["sportybet_code_reason"] = "Disabled (--no-sportybet)"
-    elif picks:
+    if not args.no_sportybet and picks:
         booking, reason = book_sportybet(picks, args.target_odds)
         result["sportybet_code_reason"] = reason
         if booking is not None:
@@ -349,7 +350,7 @@ def run(args, state, now):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Rank near-target sportsbook quotes and fair-odds projections.")
+    parser = argparse.ArgumentParser(description="Rank near-target odds for games starting within the next hour.")
     parser.add_argument("--json", action="store_true", help="emit JSON instead of the text summary")
     parser.add_argument("--retrain", action="store_true", help="refresh and retrain now")
     parser.add_argument("--target-odds", type=float, default=1.10)

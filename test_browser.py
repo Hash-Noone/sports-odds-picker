@@ -98,7 +98,7 @@ class BrowserTests(unittest.TestCase):
         self.fulfill(None)
         expect(self.progress).to_have_text("No qualifying picks found.")
         expect(self.result_target).to_have_text("Target odds: 2.00")
-        expect(self.results.get_by_text("No picks met these odds.", exact=False)).to_be_visible()
+        expect(self.results.get_by_text("No picks for games starting within the next hour matched your target odds.", exact=False)).to_be_visible()
 
     def test_errors_allow_retry_and_keep_previous_results(self):
         self.request("1.10", "initial")

@@ -9,6 +9,7 @@ from urllib.request import Request, urlopen
 
 ESPN = "https://site.api.espn.com/apis/site/v2/sports"
 ODDS_API = "https://api.the-odds-api.com/v4/sports"
+PICK_WINDOW = timedelta(hours=1)
 LEAGUES = {
     "basketball/nba": "basketball_nba",
     "football/nfl": "americanfootball_nfl",
@@ -192,13 +193,13 @@ def odds_api_markets(raw, league, *, live_since=None, now=None):
 
 
 def fetch_live(now, odds_key):
-    days = {(now + timedelta(hours=h)).strftime("%Y%m%d") for h in (-6, 0, 24, 36)}
+    deadline = now + PICK_WINDOW
+    days = {day.strftime("%Y%m%d") for day in (now - timedelta(hours=6), now, deadline)}
     with ThreadPoolExecutor(max_workers=12) as pool:
         boards = list(pool.map(scoreboard, [(league, day) for league in LEAGUES for day in sorted(days)]))
         jobs = [(league, games) for league in LEAGUES if (games := {
             g["id"]: g for (key, _), batch in boards if key == league for g in (batch or [])
-            if (g["state"] == "pre" and now <= parse_time(g["start"]) <= now + timedelta(hours=36))
-            or (odds_key and g["state"] == "in" and now - timedelta(hours=6) <= parse_time(g["start"]) <= now)
+            if g["state"] == "pre" and now <= parse_time(g["start"]) <= deadline
         })]
 
         def supplement(job):
@@ -213,8 +214,7 @@ def fetch_live(now, odds_key):
             for event in data:
                 match = index.get((event["home_team"].casefold(), event["away_team"].casefold()))
                 if match and abs(parse_time(event["commence_time"]) - parse_time(match["start"])) <= timedelta(minutes=30):
-                    live_since = parse_time(match["start"]) if match["state"] == "in" else None
-                    match["markets"].extend(odds_api_markets(event, league, live_since=live_since, now=now))
+                    match["markets"].extend(odds_api_markets(event, league))
 
         list(pool.map(supplement, jobs))
     return [g for _, games in jobs for g in games.values()], sum(batch is not None for _, batch in boards)

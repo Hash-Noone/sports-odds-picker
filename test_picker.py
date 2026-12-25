@@ -33,6 +33,26 @@ def game(i, start=NOW, *, scores=None, markets=None):
 
 
 class FeedTests(unittest.TestCase):
+    def test_fetch_live_only_returns_upcoming_games_within_one_hour(self):
+        now = NOW.replace(hour=23, minute=30)
+        fixtures = [
+            game(1, now - timedelta(seconds=1)),
+            game(2, now),
+            game(3, now + timedelta(hours=1)),
+            game(4, now + timedelta(hours=1, seconds=1)),
+            {**game(5, now), "state": "in"},
+        ]
+
+        def scoreboard(job):
+            league, day = job
+            return job, [g for g in fixtures if league == g["league"]
+                         and feeds.parse_time(g["start"]).strftime("%Y%m%d") == day]
+
+        with patch("feeds.scoreboard", side_effect=scoreboard), patch("feeds.fetch", return_value=[]):
+            games, reachable = feeds.fetch_live(now, "test-key")
+        self.assertGreater(reachable, 0)
+        self.assertEqual([g["id"] for g in games], ["2", "3"])
+
     def test_implied_and_devig(self):
         self.assertAlmostEqual(feeds.american_decimal("-1000"), 1.10)
         self.assertEqual(feeds.american_decimal("+150"), 2.5)
@@ -193,6 +213,17 @@ class ModelTests(unittest.TestCase):
         self.assertIsNone(picks[0]["odds"])
         self.assertIsNone(picks[0]["ev"])
 
+    def test_ranking_cannot_return_games_outside_the_rolling_hour(self):
+        now = NOW.replace(minute=45)
+        past = game(700, now - timedelta(seconds=1))
+        later = game(701, now + timedelta(hours=1, seconds=1))
+        start = game(702, now)
+        deadline = game(703, now + timedelta(hours=1))
+        games = [past, later, start, deadline]
+        picks = picker.rank(games, self.past, self.model, [], now, 1.10)
+        self.assertEqual({pick["key"].split(":")[1] for pick in picks}, {"702", "703"})
+        self.assertEqual(picker.rank([past, later], self.past, self.model, [], now, 1.10), [])
+
     def test_run_preserves_legacy_repeat_ranking_and_records_only_top_pick(self):
         games = [game(1000 + i, NOW + timedelta(minutes=30 + i), markets=[offer()]) for i in range(4)]
         original_top = picker.rank(games, self.past, self.model, [], NOW, 1.10)[0]
@@ -234,9 +265,11 @@ class ModelTests(unittest.TestCase):
 
     def test_cli_output_and_network_failure(self):
         with TemporaryDirectory() as directory, patch.dict("os.environ", {"SPORTS_PICKER_STATE_DIR": directory}), \
+                patch("picker.datetime", wraps=datetime) as clock, \
                 patch("picker.book_sportybet", return_value=(None, "SportyBet Nigeria API returned HTTP 403")) as book, \
-                patch("picker.get_model", return_value=(self.model, self.past)), \
+                patch("picker.get_model", return_value=(self.model, self.past)) as model, \
                 patch("picker.fetch_live", return_value=([game(1000, NOW + timedelta(minutes=30))], 1)) as fetch:
+            clock.now.return_value = NOW
             stdout = io.StringIO()
             with contextlib.redirect_stdout(stdout):
                 self.assertEqual(picker.main(["--json", "--target-odds", "1.10"]), 0)
@@ -252,9 +285,12 @@ class ModelTests(unittest.TestCase):
             self.assertIn("Disabled", json.loads(disabled.getvalue())["sportybet_code_reason"])
             book.assert_not_called()
             fetch.return_value = ([], 1)
+            model.reset_mock()
             with contextlib.redirect_stdout(io.StringIO()) as empty:
                 self.assertEqual(picker.main([]), 0)
             self.assertIn("No qualifying pick", empty.getvalue())
+            model.assert_not_called()
+            book.assert_not_called()
             fetch.return_value = ([], 0)
             with contextlib.redirect_stdout(io.StringIO()) as error:
                 self.assertEqual(picker.main(["--json"]), 1)

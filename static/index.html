@@ -126,7 +126,7 @@
     <header>
       <p class="eyebrow">Sports analytics</p>
       <h1>Sports Odds ML Picker</h1>
-      <p class="subtitle">Find upcoming sports bets priced near the odds you choose, and see how likely a machine learning (ML) model thinks each one is to win. New here? Open “How it works” below.</p>
+      <p class="subtitle">Find bets near your target odds for games starting within the next hour, and see how likely a machine learning (ML) model thinks each one is to win. New here? Open “How it works” below.</p>
     </header>
 
     <div class="stack">
@@ -198,12 +198,12 @@
       <details class="panel">
         <summary>How it works</summary>
         <ol>
-          <li><strong>Collect data.</strong> The picker asks ESPN for games starting in the next 36 hours, their bookmaker odds, and finished games from the last 30 days.</li>
+          <li><strong>Collect data.</strong> The picker gets games starting within the next hour and their bookmaker odds from ESPN. It uses finished games from the last 30 days to train the model.</li>
           <li><strong>Make practice examples.</strong> For each finished game it lists possible bets and marks each one as won or lost.</li>
           <li><strong>Teach the model.</strong> Using the oldest 70% of game days, a logistic regression model learns which facts go with winning: the chance suggested by the bookmaker’s odds, home or away, recent wins and score margins, sport and bet type.</li>
           <li><strong>Correct and test it.</strong> The next 15% of days are used to adjust the percentages (called calibration). The newest 15% are kept aside to measure how wrong the model is on games it did not learn from.</li>
           <li><strong>Find bets near your target.</strong> The model gives each upcoming bet a win probability. Odds may be from 0.05 below to 0.10 above your target (1.05 to 1.20 for a target of 1.10). The picker also estimates “safer” bets that have no listed price, such as a bigger points head start. Their model fair odds must be in the same range.</li>
-          <li><strong>Put them in order.</strong> Bets that have not been the top pick in the last 24 hours come first. Next, real bookmaker prices (straight win bets first) come before estimates, then games starting within the current hour. Within each of those groups, a score decides: it rewards a higher win probability and expected value, and marks down odds far from your target and later start times. The best is the top pick and the next three are runner-ups, so asking again can show a different top pick.</li>
+          <li><strong>Put them in order.</strong> Bets that have not been the top pick in the last 24 hours come first. Next, real bookmaker prices (straight win bets first) come before estimates. Within each of those groups, a score decides: it rewards a higher win probability and expected value, and marks down odds far from your target and later start times. The best is the top pick and the next three are runner-ups, so asking again can show a different top pick.</li>
         </ol>
         <h3>What the numbers mean</h3>
         <dl>
@@ -441,7 +441,7 @@
         : result.top_pick.odds == null ? "Estimate only (no bookmaker price)" : "Real bookmaker price";
       byId("top-pick").replaceChildren(result.top_pick
         ? pickCard(result.top_pick)
-        : element("p", "No picks met these odds. Try a different target or check again later.", "muted"));
+        : element("p", "No picks for games starting within the next hour matched your target odds. Try a different target or check again later.", "muted"));
       displayBooking(result);
 
       const runners = result.runner_ups.slice(0, 3);
